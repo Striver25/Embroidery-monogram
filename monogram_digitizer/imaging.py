@@ -17,8 +17,13 @@ from .threads import ThreadMatcher, rgb_to_lab
 
 
 def load_rgba(src: str | Path | bytes) -> np.ndarray:
-    img = Image.open(io.BytesIO(src)) if isinstance(src, (bytes, bytearray)) else Image.open(src)
-    img = ImageOps.exif_transpose(img).convert("RGBA")
+    try:
+        img = Image.open(io.BytesIO(src)) if isinstance(src, (bytes, bytearray)) else Image.open(src)
+        img = ImageOps.exif_transpose(img).convert("RGBA")
+    except FileNotFoundError:
+        raise
+    except (OSError, ValueError, Image.DecompressionBombError) as e:
+        raise ValueError("Could not read the image file. Use a PNG or JPG photo.") from e
     return np.array(img)
 
 

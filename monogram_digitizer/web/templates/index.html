@@ -39,6 +39,14 @@
   .sw { display:inline-block; width:14px; height:14px; border-radius:3px; border:1px solid #0002; vertical-align:-2px; margin-right:6px; }
   .warn { background:var(--warnbg); color:var(--warn); border-radius:7px; padding:8px 10px; margin:10px 0; font-size:13px; }
   .err { background:#fde8e8; color:#9b1c1c; border-radius:7px; padding:8px 10px; margin-bottom:10px; }
+  #copybox { display:none; border:1px solid var(--line); border-radius:8px; padding:10px; margin-top:10px; background:#fbfaf8; }
+  #copybox.on { display:block; }
+  .canvaswrap { position:relative; margin-top:8px; }
+  .canvaswrap canvas { width:100%; display:block; border-radius:6px; touch-action:none; cursor:crosshair; }
+  #chartCanvas { border:1px solid var(--line); background:#2e5e3a; }
+  .tools { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  .tools button, button.secondary { width:auto; padding:6px 10px; font-size:13px; background:#fff; color:var(--accent); border:1px solid var(--accent); }
+  .threadrow { display:grid; grid-template-columns:auto 1fr; gap:8px; align-items:center; margin-top:6px; font-size:13px; }
   .downloads a { display:inline-block; margin:4px 6px 0 0; padding:6px 12px; border-radius:6px; border:1px solid var(--accent); color:var(--accent); text-decoration:none; font-weight:600; font-size:13px; }
 </style>
 </head>
@@ -55,7 +63,7 @@
       <div class="hint">Logos and crests are sewn as clean shapes; photos use realistic photo-stitch.</div>
       <div class="row">
         <div><label>Picture type</label><select name="image_mode" id="image_mode">
-          <option value="auto" selected>Auto-detect</option><option value="artwork">Logo / artwork</option><option value="photo">Photo (realistic)</option></select></div>
+          <option value="auto" selected>Auto-detect</option><option value="artwork">Logo / artwork</option><option value="photo">Photo (realistic)</option><option value="copy">Copy cross-stitch from a photo</option></select></div>
         <div><label>Photo shape</label><select name="photo_shape">{% for sh in photo_shapes %}<option {% if sh == 'oval' %}selected{% endif %}>{{ sh }}</option>{% endfor %}</select></div>
       </div>
       <div class="row">
@@ -69,6 +77,37 @@
       </div>
       <div class="hint">Fabric colour (optional): photo highlights are left unstitched so the fabric shows through.</div>
       <div class="checks" style="margin-top:8px"><label><input type="checkbox" name="remove_enclosed"> Remove enclosed background areas</label></div>
+
+      <div id="copybox">
+        <b style="font-size:13px">Copy existing embroidery</b>
+        <div class="hint">Drag on the photo to select one motif (leave out labels, seams and other motifs).
+          Best results: straight-on, sharp photo with each cross at least ~6 pixels wide.</div>
+        <div class="canvaswrap"><canvas id="photoCanvas" height="10"></canvas></div>
+        <input type="hidden" name="crop" id="crop">
+        <div class="row">
+          <div><label>Crosses across (optional)</label><input type="number" name="stitches_across" id="stitches_across" min="3" max="600" placeholder="auto"></div>
+          <div><label>Thread colours</label><input type="number" name="copy_threads" id="copy_threads" value="1" min="1" max="6"></div>
+        </div>
+        <div class="row">
+          <div><label>Symmetry assist</label><select name="symmetry" id="symmetry"><option value="auto" selected>auto</option><option value="on">on</option><option value="off">off</option></select></div>
+          <div><label>Cross size (mm)</label><input type="number" name="cross_mm" id="cross_mm" value="2.5" min="1" max="10" step="0.1"></div>
+        </div>
+        <div class="checks" style="margin-top:8px"><label><input type="checkbox" name="cross_bold" checked> Bold crosses (each leg sewn 3×)</label></div>
+        <div class="tools"><button type="button" id="readBtn" class="secondary">Read pattern</button></div>
+        <div id="copyMsg" class="hint"></div>
+        <div id="editor" style="display:none">
+          <div class="hint" style="margin-top:8px">Chart editor: click or drag to add / remove crosses.</div>
+          <div class="canvaswrap"><canvas id="chartCanvas" height="10"></canvas></div>
+          <div class="tools">
+            <button type="button" id="undoBtn">Undo</button>
+            <button type="button" id="mirrorBtn" title="Copy the left half onto the right half">Mirror left → right</button>
+            <button type="button" id="mirrorRBtn" title="Copy the right half onto the left half">Mirror right → left</button>
+            <a id="overlayLink" target="_blank" class="hint" style="align-self:center">check detected grid ↗</a>
+          </div>
+          <div id="threadRows"></div>
+          <div id="chartInfo" class="hint"></div>
+        </div>
+      </div>
     </fieldset>
     <fieldset>
       <legend>Monogram (optional)</legend>
@@ -114,12 +153,152 @@ machine.addEventListener('change', () => {
   document.querySelectorAll('input[name=formats]').forEach(cb => { cb.checked = cb.value === opt.dataset.format; });
   document.getElementById('needles').value = opt.dataset.needles;
 });
+// ---------------------------------------------------------------- copy embroidery
+const modeSel = document.getElementById('image_mode'), copybox = document.getElementById('copybox');
+const fileInput = form.querySelector('input[name=image]');
+const photoCanvas = document.getElementById('photoCanvas'), pctx = photoCanvas.getContext('2d');
+const chartCanvas = document.getElementById('chartCanvas'), cctx = chartCanvas.getContext('2d');
+const PALETTE = {{ palette_json | tojson }};
+let photo = null, sel = null, dragFrom = null, chart = null, cells = null, history = [];
+const showCopy = () => copybox.classList.toggle('on', modeSel.value === 'copy');
+modeSel.addEventListener('change', showCopy); showCopy();
+
+fileInput.addEventListener('change', () => {
+  const f = fileInput.files[0]; chart = null; document.getElementById('editor').style.display = 'none';
+  if (!f) return;
+  const img = new Image();
+  img.onload = () => { photo = img; sel = null; document.getElementById('crop').value = ''; drawPhoto(); };
+  img.src = URL.createObjectURL(f);
+});
+function drawPhoto() {
+  if (!photo) return;
+  photoCanvas.width = photo.naturalWidth; photoCanvas.height = photo.naturalHeight;
+  pctx.drawImage(photo, 0, 0);
+  if (sel) {
+    const [x0, y0, x1, y1] = sel.map((v, i) => v * (i % 2 ? photo.naturalHeight : photo.naturalWidth));
+    pctx.fillStyle = 'rgba(0,0,0,0.45)';
+    pctx.fillRect(0, 0, photoCanvas.width, y0); pctx.fillRect(0, y1, photoCanvas.width, photoCanvas.height - y1);
+    pctx.fillRect(0, y0, x0, y1 - y0); pctx.fillRect(x1, y0, photoCanvas.width - x1, y1 - y0);
+    pctx.strokeStyle = '#ffd400'; pctx.lineWidth = Math.max(2, photo.naturalWidth / 300); pctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+  }
+}
+function canvasFrac(e, cv) { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]; }
+photoCanvas.addEventListener('pointerdown', e => { if (!photo) return; dragFrom = canvasFrac(e, photoCanvas); photoCanvas.setPointerCapture(e.pointerId); });
+photoCanvas.addEventListener('pointermove', e => {
+  if (!dragFrom) return;
+  const [x, y] = canvasFrac(e, photoCanvas).map(v => Math.min(1, Math.max(0, v)));
+  sel = [Math.min(dragFrom[0], x), Math.min(dragFrom[1], y), Math.max(dragFrom[0], x), Math.max(dragFrom[1], y)];
+  drawPhoto();
+});
+photoCanvas.addEventListener('pointerup', () => {
+  dragFrom = null;
+  if (sel && (sel[2] - sel[0] < 0.02 || sel[3] - sel[1] < 0.02)) sel = null;
+  document.getElementById('crop').value = sel ? sel.map(v => v.toFixed(4)).join(',') : '';
+  drawPhoto();
+});
+
+document.getElementById('readBtn').addEventListener('click', async () => {
+  const msg = document.getElementById('copyMsg');
+  if (!fileInput.files[0]) { msg.textContent = 'Choose a photo of the embroidery first.'; return; }
+  const fd = new FormData();
+  fd.append('image', fileInput.files[0]);
+  for (const k of ['crop', 'stitches_across', 'copy_threads', 'symmetry']) fd.append(k, document.getElementById(k).value);
+  msg.textContent = 'Reading the embroidery…';
+  try {
+    const res = await fetch('/api/extract', { method: 'POST', body: fd });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed');
+    chart = data.chart; cells = chart.rows.map(r => [...r].map(ch => ch === '.' ? 0 : +ch)); history = [];
+    document.getElementById('overlayLink').href = data.overlay;
+    buildThreadRows(); drawChart(); document.getElementById('editor').style.display = '';
+    const i = chart.info;
+    msg.textContent = `Read ${cells[0].length} × ${cells.length} crosses at ${i.stitch_px[0]} px per cross` +
+      (i.straightened_deg ? `, straightened ${i.straightened_deg}°` : '') +
+      (i.symmetry && i.symmetry.applied ? ', symmetry applied' : '') +
+      '. If the grid looks wrong, enter "Crosses across" and read again.';
+  } catch (err) { msg.textContent = err.message; }
+});
+function threadHex(k) {
+  const sel_ = document.querySelector(`select[name=thread_color_${k}]`);
+  const t = sel_ && sel_.value ? PALETTE.find(p => p.code === sel_.value) : null;
+  return t ? t.hex : chart.threads[k - 1].hex;
+}
+function buildThreadRows() {
+  const wrap = document.getElementById('threadRows'); wrap.innerHTML = '';
+  chart.threads.forEach((t, i) => {
+    const opts = PALETTE.map(p => `<option value="${esc(p.code)}" ${p.code === t.code ? 'selected' : ''}>${esc(p.code)} ${esc(p.name)}</option>`).join('');
+    const row = document.createElement('div'); row.className = 'threadrow';
+    row.innerHTML = `<span><span class="sw" style="background:${esc(t.hex)}"></span>Colour ${i + 1}</span><select name="thread_color_${i + 1}">${opts}</select>`;
+    wrap.appendChild(row);
+    row.querySelector('select').addEventListener('change', drawChart);
+  });
+}
+function cellSize() { return Math.max(4, Math.floor(Math.min(900 / cells[0].length, 700 / cells.length))); }
+function drawChart() {
+  const c = cellSize(), H = cells.length, W = cells[0].length;
+  chartCanvas.width = W * c + 1; chartCanvas.height = H * c + 1;
+  const fab = form.querySelector('input[name=fabric_color]').value.trim() || chart.fabric_hex;
+  cctx.fillStyle = /^#?[0-9a-f]{6}$/i.test(fab) ? (fab[0] === '#' ? fab : '#' + fab) : chart.fabric_hex;
+  cctx.fillRect(0, 0, chartCanvas.width, chartCanvas.height);
+  cctx.strokeStyle = 'rgba(255,255,255,0.12)'; cctx.lineWidth = 1;
+  for (let r = 0; r <= H; r++) { cctx.beginPath(); cctx.moveTo(0, r * c + .5); cctx.lineTo(W * c, r * c + .5); cctx.stroke(); }
+  for (let k = 0; k <= W; k++) { cctx.beginPath(); cctx.moveTo(k * c + .5, 0); cctx.lineTo(k * c + .5, H * c); cctx.stroke(); }
+  cctx.lineWidth = Math.max(1.5, c / 5); cctx.lineCap = 'round';
+  for (let r = 0; r < H; r++) for (let k = 0; k < W; k++) {
+    const v = cells[r][k]; if (!v) continue;
+    const m = c * 0.18, x = k * c, y = r * c;
+    cctx.strokeStyle = threadHex(v);
+    cctx.beginPath(); cctx.moveTo(x + m, y + c - m); cctx.lineTo(x + c - m, y + m); cctx.moveTo(x + m, y + m); cctx.lineTo(x + c - m, y + c - m); cctx.stroke();
+  }
+  const n = cells.flat().filter(Boolean).length, mm = +document.getElementById('cross_mm').value || 2.5;
+  document.getElementById('chartInfo').textContent = `${W} × ${H} crosses (${n} stitched) → ${(W * mm).toFixed(0)} × ${(H * mm).toFixed(0)} mm at ${mm} mm per cross`;
+}
+document.getElementById('cross_mm').addEventListener('input', () => chart && drawChart());
+let paintVal = null;
+function cellAt(e) {
+  const [fx, fy] = canvasFrac(e, chartCanvas);
+  return [Math.floor(fy * cells.length), Math.floor(fx * cells[0].length)];
+}
+chartCanvas.addEventListener('pointerdown', e => {
+  if (!cells) return;
+  const [r, k] = cellAt(e); if (r < 0 || k < 0 || r >= cells.length || k >= cells[0].length) return;
+  history.push(cells.map(row => row.slice())); if (history.length > 50) history.shift();
+  paintVal = cells[r][k] ? 0 : 1; cells[r][k] = paintVal; drawChart(); chartCanvas.setPointerCapture(e.pointerId);
+});
+chartCanvas.addEventListener('pointermove', e => {
+  if (paintVal === null) return;
+  const [r, k] = cellAt(e); if (r < 0 || k < 0 || r >= cells.length || k >= cells[0].length) return;
+  if (cells[r][k] !== paintVal) { cells[r][k] = paintVal; drawChart(); }
+});
+chartCanvas.addEventListener('pointerup', () => { paintVal = null; });
+document.getElementById('undoBtn').addEventListener('click', () => { if (history.length) { cells = history.pop(); drawChart(); } });
+function mirror(leftToRight) {
+  let lo = Infinity, hi = -1;
+  cells.forEach(row => row.forEach((v, k) => { if (v) { lo = Math.min(lo, k); hi = Math.max(hi, k); } }));
+  if (hi < 0) return;
+  history.push(cells.map(row => row.slice()));
+  const axis2 = lo + hi;                       // mirror line at (lo + hi) / 2
+  cells.forEach(row => { for (let k = 0; k < row.length; k++) {
+    const m = axis2 - k; if (m < 0 || m >= row.length) continue;
+    if (leftToRight ? k < m : k > m) row[m] = row[k];
+  } });
+  drawChart();
+}
+document.getElementById('mirrorBtn').addEventListener('click', () => mirror(true));
+document.getElementById('mirrorRBtn').addEventListener('click', () => mirror(false));
+
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
   go.disabled = true; go.textContent = 'Digitizing…';
   try {
-    const res = await fetch('/api/digitize', { method: 'POST', body: new FormData(form) });
+    const fd = new FormData(form);
+    if (modeSel.value === 'copy' && cells) {
+      fd.delete('image');
+      fd.append('chart_json', JSON.stringify({ rows: cells.map(r => r.map(v => v ? String(v) : '.').join('')),
+                                               threads: chart.threads, fabric_hex: chart.fabric_hex, info: chart.info }));
+    }
+    const res = await fetch('/api/digitize', { method: 'POST', body: fd });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed');
     render(data);

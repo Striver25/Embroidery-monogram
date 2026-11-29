@@ -1,7 +1,7 @@
 # Monogram Digitizer
 
 Turns a picture (logo, crest, line art, or a **photo**) and/or monogram initials into an
-embroidery machine file: **DST** (Tajima/industrial), **PES** (Brother, Baby Lock),
+embroidery machine file, and can **copy an existing cross-stitch embroidery from a photo** onto new work: **DST** (Tajima/industrial), **PES** (Brother, Baby Lock),
 **JEF** (Janome), **EXP** (Melco, Bernina), **VP3** (Husqvarna Viking, Pfaff) or **XXX** (Singer).
 Each job also produces a stitch preview, a thread-density map and a production report
 (stitch count, sew time, thread per colour, colour sequence, hoop fit, warnings) and an
@@ -25,10 +25,17 @@ python -m monogram_digitizer -i samples/crest.jpg --width 55 -t "Brown" --layout
 python -m monogram_digitizer -i portrait.jpg --mode photo --width 90 --colors 10 \
        --photo-shape oval -t "Grandma Rose" --layout text --letter-height 10 --hoop round-18cm -o output
 
+# Copy an existing cross-stitch motif from a photo of a garment, re-sew it in white
+# on a navy garment at 2.2 mm per cross (writes the chart as JSON + PNG too)
+python -m monogram_digitizer -i garment.jpg --mode copy --crop 160,35,295,200 \
+       --cross-mm 2.2 --thread T001 --fabric-color "#1F2A44" -o output
+# ...edit output/design-chart.json if needed, then sew the edited chart:
+python -m monogram_digitizer --chart output/design-chart.json --cross-mm 2.2 --thread T001 -o output
+
 # Another machine: --machine sets format and needle count
 python -m monogram_digitizer -t AJB --machine brother -o output
 
-pytest   # 38 tests, including re-reading every exported format
+pytest   # 52 tests, including re-reading every exported format
 ```
 
 ## How it works
@@ -69,6 +76,41 @@ Options: `--photo-shape` rectangle / oval / circle / cutout (background removed)
 **Tips for good results:** use a well-lit photo with the subject filling the frame. Faces need
 size: aim for at least ~40 mm face height. Photo stitch has many trims (shown in the report and
 sew-time estimate); a multi-needle machine with automatic trimmers is recommended.
+
+## Copy existing cross-stitch (`extract.py`)
+
+For a customer who brings a garment (or a photo of one) and wants the same motif on new work.
+
+**In the web app:** Picture type → *Copy cross-stitch from a photo*, choose the photo, drag a box
+around one motif, **Read pattern**. The chart appears in an editor: click or drag to add/remove
+crosses, Undo, Mirror left↔right. Pick the new thread colour(s), cross size and fabric colour,
+then **Digitize**. *Check detected grid* shows where every cross was read on the photo.
+
+How it reads the photo:
+
+1. **Thread vs fabric**: fabric colour from the selection border; each pixel's colour distance
+   from it (lightness half-weighted so shadows and folds don't count as thread).
+2. **Straighten**: camera tilt from the stitch lattice's frequency peaks and edge directions,
+   refined by the grid's Fourier response (handles ±15°).
+3. **Stitch size**: cross-centre spacing measured at many blur levels; the grid is fitted by
+   Fourier phase. A reading that is all 2×2 / 3×3 blocks means the grid is too fine (step up);
+   a half-size reading that is not blocky and separates thread/fabric as cleanly means it was
+   too coarse (step down).
+4. **Read**: a square is stitched when its centre (where the legs cross) is thread.
+5. **Symmetry assist** (auto/on/off): mirror-symmetric motifs are decided from both halves,
+   which also rebuilds parts cut off at the photo edge.
+
+Sewing: crosses are chained corner to corner, so diagonal lines of single crosses (the
+backbone of tatreez and similar motifs) need no travel stitches at all; rows are sewn as a
+zig-zag forward and back, turning through the last cross's centre. No stitch ever runs along a
+square's edge or over empty fabric (verified in the tests); where no shared corner exists the
+machine trims. *Bold* sews every leg three times (default); clear the box for single legs.
+
+**Photo tips:** straight-on, in focus, good light, each cross ≥ ~6 px wide (a phone close-up of
+the garment is ideal). Tested on synthetic photos: ≥ 99 % of crosses correct from 5 to 14 px per
+cross with tilt up to 5° and blur. Tiny or very blurry crosses (≤ 4 px, e.g. web thumbnails)
+may be misread: enter **Crosses across** and use the editor. Only copy designs you have the
+right to reproduce commercially (traditional motifs, your own or your customer's designs).
 
 ## Tajima JCS-T1201 / DST
 

@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from . import export, imaging, lettering, photo, planner
+from .extract import Chart, chart_blocks, extract_chart, render_chart
 from .config import DEFAULT_HOOP, DEFAULT_MACHINE, FORMATS, HOOPS, MACHINES, fits_hoop, settings_for
 from .layers import Layer
 from .threads import ThreadMatcher, load_palette
@@ -16,7 +17,7 @@ from .threads import ThreadMatcher, load_palette
 class DesignRequest:
     # Picture (optional)
     image: str | bytes | None = None
-    image_mode: str = "auto"           # auto | artwork | photo
+    image_mode: str = "auto"           # auto | artwork | photo | copy (read existing cross-stitch)
     image_width_mm: float = 60.0
     max_colors: int = 6                # artwork colours, or photo thread count
     background_tolerance: float = 28.0
@@ -28,6 +29,15 @@ class DesignRequest:
     photo_angle: float = 0.0
     photo_detail: bool = False
     fabric_color: str | None = None    # hex; photo highlights let this fabric show through
+    # Copy an existing cross-stitch embroidery (image_mode="copy"), or sew an edited chart
+    chart: dict | None = None          # chart JSON from a previous extraction / the chart editor
+    crop: tuple | None = None          # (x0, y0, x1, y1) in pixels, or fractions 0..1
+    copy_threads: int = 1              # number of thread colours in the embroidery
+    stitches_across: int | None = None # override automatic stitch-size detection
+    symmetry: str = "auto"             # auto | on | off
+    cross_mm: float = 2.5              # size of one cross on the new work
+    cross_bold: bool = True            # each leg sewn three times (False: once)
+    thread_colors: list[str] = field(default_factory=list)  # recolour chart threads, in order
     # Monogram (optional)
     text: str = ""
     layout: str = "three"
@@ -58,15 +68,17 @@ def _union_bounds(layers: list[Layer], ppm: float):
     return (min(b[0] for b in bs), min(b[1] for b in bs), max(b[2] for b in bs), max(b[3] for b in bs))
 
 
-IMAGE_MODES = ("auto", "artwork", "photo")
+IMAGE_MODES = ("auto", "artwork", "photo", "copy")
 PHOTO_FINISH = {"clean": 1.4, "fast": 2.5}  # connector length that gets sewn instead of trimmed
 
 
 @dataclass
 class Composition:
     layers: list[Layer]                       # artwork, monogram, frame (digitized by the planner)
-    photo_blocks: list[planner.ColorBlock]    # photo stitch, already digitized
-    mode: str                                 # "artwork", "photo" or "none"
+    photo_blocks: list[planner.ColorBlock]    # photo stitch / cross stitch, already digitized
+    mode: str                                 # "artwork", "photo", "copy" or "none"
+    chart: Chart | None = None
+    chart_debug: dict = field(default_factory=dict)
 
 
 def build(req: DesignRequest, s, matcher: ThreadMatcher) -> Composition:
@@ -80,7 +92,25 @@ def build(req: DesignRequest, s, matcher: ThreadMatcher) -> Composition:
     photo_blocks: list[planner.ColorBlock] = []
     photo_size = (0.0, 0.0)
     mode = "none"
-    if req.image is not None:
+    chart, chart_debug = None, {}
+    if req.symmetry not in ("auto", "on", "off"):
+        raise ValueError("Symmetry must be auto, on or off.")
+    if req.chart is not None:
+        chart, mode = Chart.from_json(req.chart), "copy"
+    elif req.image is not None and req.image_mode == "copy":
+        chart, chart_debug = extract_chart(imaging.load_rgba(req.image), matcher, crop=req.crop,
+                                           n_threads=req.copy_threads, stitches_across=req.stitches_across,
+                                           symmetry=req.symmetry)
+        mode = "copy"
+    if chart is not None:
+        if req.thread_colors:
+            threads = list(chart.threads)
+            for i, value in enumerate(req.thread_colors[:len(threads)]):
+                if value:
+                    threads[i] = matcher.resolve(value)
+            chart = Chart(chart.cells, threads, chart.fabric_hex, chart.info)
+        photo_blocks, photo_size = chart_blocks(chart, req.cross_mm, req.cross_bold)
+    elif req.image is not None:
         rgba = imaging.load_rgba(req.image)
         mode = req.image_mode
         if mode == "auto":
@@ -141,7 +171,7 @@ def build(req: DesignRequest, s, matcher: ThreadMatcher) -> Composition:
         frame = lettering.frame_layer(allb, req.frame, color, req.frame_width_mm)
         if frame:
             layers.append(frame)
-    return Composition(layers, photo_blocks, mode)
+    return Composition(layers, photo_blocks, mode, chart, chart_debug)
 
 
 def needle_plan(blocks: list[planner.ColorBlock], needles: int) -> dict:
@@ -214,7 +244,8 @@ def run(req: DesignRequest, out_dir: str | Path) -> dict:
     files = export.write_files(pattern, out, name, req.formats)
     preview = out / f"{name}-preview.png"
     density = out / f"{name}-density.png"
-    export.render_preview(pattern, blocks, preview, fabric_hex=req.fabric_color or "#E9E6E1")
+    fabric_preview = req.fabric_color or (comp.chart.fabric_hex if comp.chart is not None else "#E9E6E1")
+    export.render_preview(pattern, blocks, preview, fabric_hex=fabric_preview)
     report = export.stats(pattern, blocks, s)
     report["density"] = export.density_map(pattern, density, s)
 
@@ -245,6 +276,17 @@ def run(req: DesignRequest, out_dir: str | Path) -> dict:
                         "of trimming; use the 'fast' photo finish to roughly halve this.")
     report["warnings"] = warnings
     report["image_mode"] = comp.mode
+    if comp.chart is not None:
+        chart_file, chart_png = f"{name}-chart.json", f"{name}-chart.png"
+        comp.chart.save(out / chart_file)
+        render_chart(comp.chart, out / chart_png, fabric_hex=fabric_preview)
+        report["chart"] = {"stitches_wide": comp.chart.size[0], "stitches_high": comp.chart.size[1],
+                           "crosses": int((comp.chart.cells > 0).sum()), "cross_mm": req.cross_mm,
+                           "file": chart_file, "image": chart_png, **comp.chart.info}
+        if "overlay_bgr" in comp.chart_debug:
+            import cv2
+            cv2.imwrite(str(out / f"{name}-overlay.png"), comp.chart_debug["overlay_bgr"])
+            report["chart"]["overlay"] = f"{name}-overlay.png"
     plan = needle_plan(blocks, req.needles)
     report["needle_plan"] = plan
     report["fabric"] = req.fabric
@@ -255,7 +297,7 @@ def run(req: DesignRequest, out_dir: str | Path) -> dict:
     report["density_map"] = density.name
     report["report_file"] = f"{name}-report.json"
     report["worksheet"] = f"{name}-worksheet.txt"
-    req_dump = {k: v for k, v in asdict(req).items() if k != "image"}
+    req_dump = {k: v for k, v in asdict(req).items() if k not in ("image", "chart")}
     report["request"] = req_dump
     (out / f"{name}-report.json").write_text(json.dumps(report, indent=2))
     write_worksheet(out / report["worksheet"], name, report, plan)
