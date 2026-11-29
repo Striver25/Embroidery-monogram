@@ -14,9 +14,9 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="monogram_digitizer",
                                 description="Convert a picture and/or monogram into machine embroidery files.")
     p.add_argument("-i", "--image", help="PNG/JPG artwork (logo, crest, line art)")
-    p.add_argument("--mode", choices=["auto", "artwork", "photo", "copy"], default="auto",
-                   help="artwork = clean shapes; photo = realistic photo stitch; "
-                        "copy = read an existing cross-stitch embroidery from a photo (default: detect)")
+    p.add_argument("--mode", choices=["auto", "artwork", "photo", "copy", "trace"], default="auto",
+                   help="artwork = clean shapes; photo = realistic photo stitch; copy = cross-stitch replica "
+                        "of an existing embroidery; trace = exact trace of any embroidery (default: detect)")
     p.add_argument("--width", type=float, default=60.0, help="stitched width of the picture in mm")
     p.add_argument("--colors", type=int, default=6, help="maximum thread colours for the picture")
     p.add_argument("--photo-shape", choices=["rectangle", "oval", "circle", "cutout"], default="oval")
@@ -29,7 +29,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--keep-background", action="store_true", help="stitch the whole image, background included")
     p.add_argument("--remove-enclosed", action="store_true",
                    help="also remove background-coloured areas enclosed by the artwork")
-    g = p.add_argument_group("copy existing cross-stitch (--mode copy)")
+    g = p.add_argument_group("copy existing embroidery (--mode copy / trace)")
+    g.add_argument("--original-width", type=float,
+                   help="width of the embroidery measured on the garment (mm): copy at exactly the same size "
+                        "(required for --mode trace)")
     g.add_argument("--crop", help="area of the photo to read: x0,y0,x1,y1 in pixels (or fractions 0-1)")
     g.add_argument("--stitches-across", type=int, help="number of crosses across the selected area "
                    "(use when automatic detection picks the wrong size)")
@@ -40,7 +43,8 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--fine", action="store_true", help="sew each cross leg once instead of three times")
     g.add_argument("--chart", help="sew a chart JSON (e.g. one you edited) instead of reading a photo")
     g.add_argument("--thread", action="append", default=[],
-                   help="new thread for chart colour 1, 2, ... (code, name or hex); repeatable")
+                   help="thread for colour 1, 2, ... (code, name or hex), repeat per colour. Required: "
+                        "the software does not choose threads for copied embroidery")
     p.add_argument("-t", "--text", default="", help="monogram initials or text")
     p.add_argument("--layout", choices=LAYOUTS, default="three")
     p.add_argument("--letter-height", type=float, default=25.0, help="capital letter height in mm")
@@ -81,6 +85,7 @@ def main(argv: list[str] | None = None) -> int:
         req.crop = crop
     req.copy_threads, req.stitches_across, req.symmetry = a.copy_threads, a.stitches_across, a.symmetry
     req.cross_mm, req.cross_bold, req.thread_colors = a.cross_mm, not a.fine, a.thread
+    req.original_width_mm = a.original_width
     if a.chart:
         import json as _json
         req.chart = _json.loads(open(a.chart).read())
@@ -96,6 +101,9 @@ def main(argv: list[str] | None = None) -> int:
         c = report["chart"]
         summary["chart"] = (f"{c['stitches_wide']} x {c['stitches_high']} crosses, {c['crosses']} stitched, "
                             f"read at {c.get('stitch_px', '?')} px per cross -> {c['file']}, {c['image']}")
+    if "trace" in report:
+        t = report["trace"]
+        summary["trace"] = f"{t['size_mm'][0]} x {t['size_mm'][1]} mm, measured colours {t['measured_colours']} -> {t['drawing']}"
     summary["colors"] = [f"{c['sequence']}. {c['code']} {c['name']} ({c['stitches']} st, ~{c['thread_m']} m)"
                          for c in report["colors"]]
     print(json.dumps(summary, indent=2))

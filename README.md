@@ -25,17 +25,22 @@ python -m monogram_digitizer -i samples/crest.jpg --width 55 -t "Brown" --layout
 python -m monogram_digitizer -i portrait.jpg --mode photo --width 90 --colors 10 \
        --photo-shape oval -t "Grandma Rose" --layout text --letter-height 10 --hoop round-18cm -o output
 
-# Copy an existing cross-stitch motif from a photo of a garment, re-sew it in white
-# on a navy garment at 2.2 mm per cross (writes the chart as JSON + PNG too)
+# Copy an existing cross-stitch motif from a photo of a garment at exactly the same size
+# (100 mm wide on the garment), in a thread the operator chooses; writes the chart (JSON/PNG)
+# and a printable pattern sheet (PNG + PDF)
 python -m monogram_digitizer -i garment.jpg --mode copy --crop 160,35,295,200 \
-       --cross-mm 2.2 --thread T001 --fabric-color "#1F2A44" -o output
+       --original-width 100 --thread T013 --fabric-color "#1F2A44" -o output
+
+# Exact trace of ANY embroidery (satin, fill, outlines...), 2 colours, same size as the original
+python -m monogram_digitizer -i garment.jpg --mode trace --copy-threads 2 --original-width 80 \
+       --thread T012 --thread T021 -o output
 # ...edit output/design-chart.json if needed, then sew the edited chart:
 python -m monogram_digitizer --chart output/design-chart.json --cross-mm 2.2 --thread T001 -o output
 
 # Another machine: --machine sets format and needle count
 python -m monogram_digitizer -t AJB --machine brother -o output
 
-pytest   # 52 tests, including re-reading every exported format
+pytest   # 56 tests, including re-reading every exported format
 ```
 
 ## How it works
@@ -77,14 +82,31 @@ Options: `--photo-shape` rectangle / oval / circle / cutout (background removed)
 size: aim for at least ~40 mm face height. Photo stitch has many trims (shown in the report and
 sew-time estimate); a multi-needle machine with automatic trimmers is recommended.
 
-## Copy existing cross-stitch (`extract.py`)
+## Copy existing embroidery: replica and exact trace (`extract.py`, `trace.py`)
 
 For a customer who brings a garment (or a photo of one) and wants the same motif on new work.
+Two styles:
 
-**In the web app:** Picture type → *Copy cross-stitch from a photo*, choose the photo, drag a box
-around one motif, **Read pattern**. The chart appears in an editor: click or drag to add/remove
-crosses, Undo, Mirror left↔right. Pick the new thread colour(s), cross size and fabric colour,
-then **Digitize**. *Check detected grid* shows where every cross was read on the photo.
+| | **Cross-stitch replica** (`--mode copy`) | **Exact trace** (`--mode trace`) |
+|---|---|---|
+| For | cross-stitch (tatreez, sampler work...) | any embroidery: satin, fill, outlines, chain... |
+| Reads | the grid: which squares hold a cross | the exact shape of every thread area |
+| Redraws as | clean machine crosses | satin / tatami / running stitch, chosen per shape |
+| Same size | enter the width measured on the garment (cross size is derived) | width on the garment is required |
+| Extra output | editable chart + **printable pattern sheet** (PNG/PDF, symbols, 10-grid, colour key) | **redrawn pattern** drawing with a 10 mm grid |
+
+**Thread colours are always the operator's choice.** The software measures each colour in the
+photo and shows it as a swatch ("Colour 1 – measured shade #A7764D"); it never picks a thread.
+Each colour has an empty selector, and no file is made until every colour has a thread
+(CLI: one `--thread` per colour). The same thread may be chosen for two colours (e.g. when sheen
+makes one thread read as two shades). Threads almost the same colour as the fabric cannot be
+separated from it in a photo.
+
+**In the web app:** Picture type → *Copy embroidery: cross-stitch replica* or *…exact trace*,
+choose the photo, drag a box around one motif, enter the width measured on the garment,
+**Read pattern**. Replica: the chart appears in an editor (click or drag to add/remove crosses,
+Undo, Mirror left↔right; *check detected grid* shows where every cross was read). Trace: the
+redrawn pattern appears. Then choose a thread for each colour and **Digitize**.
 
 How it reads the photo:
 

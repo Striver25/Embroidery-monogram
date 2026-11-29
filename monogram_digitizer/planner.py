@@ -87,6 +87,16 @@ def stroke_width_mm(mask: np.ndarray, ppm: float) -> float:
     return 2.0 * float(m.sum()) / perimeter / ppm
 
 
+def _compactness(mask: np.ndarray) -> float:
+    """4*pi*area / perimeter^2: 1 for a disc, near 0 for a thin line."""
+    contours, _ = cv2.findContours(mask.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    if not contours:
+        return 0.0
+    c = max(contours, key=cv2.contourArea)
+    per = cv2.arcLength(c, True)
+    return float(4 * np.pi * cv2.contourArea(c) / per ** 2) if per > 0 else 0.0
+
+
 def split_by_direction(mask: np.ndarray, bin_deg: float, min_piece_px: int):
     """Split a lettering region into pieces whose strokes share a direction.
 
@@ -190,6 +200,9 @@ def _region_jobs(layer: Layer, s: Settings) -> list[_Job]:
         kind = layer.stitch_hint
         if kind == "auto":
             kind = "run" if width < s.run_max_width else "satin" if width <= s.satin_max_width else "fill"
+            if kind == "run" and _compactness(comp) > 0.35:
+                # A small dot, not a line: an outline would sew a hollow ring, so fill it.
+                kind = "satin"
 
         polys = mask_to_polygons(comp, ppm, origin)
         if not polys:

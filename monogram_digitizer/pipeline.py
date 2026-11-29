@@ -7,7 +7,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from . import export, imaging, lettering, photo, planner
-from .extract import Chart, chart_blocks, extract_chart, render_chart
+from .extract import Chart, chart_blocks, extract_chart, render_chart, render_pattern_sheet
+from .trace import placeholder_threads, render_trace, trace_embroidery, trace_layers
 from .config import DEFAULT_HOOP, DEFAULT_MACHINE, FORMATS, HOOPS, MACHINES, fits_hoop, settings_for
 from .layers import Layer
 from .threads import ThreadMatcher, load_palette
@@ -17,7 +18,7 @@ from .threads import ThreadMatcher, load_palette
 class DesignRequest:
     # Picture (optional)
     image: str | bytes | None = None
-    image_mode: str = "auto"           # auto | artwork | photo | copy (read existing cross-stitch)
+    image_mode: str = "auto"           # auto | artwork | photo | copy (cross-stitch replica) | trace (exact trace)
     image_width_mm: float = 60.0
     max_colors: int = 6                # artwork colours, or photo thread count
     background_tolerance: float = 28.0
@@ -36,8 +37,10 @@ class DesignRequest:
     stitches_across: int | None = None # override automatic stitch-size detection
     symmetry: str = "auto"             # auto | on | off
     cross_mm: float = 2.5              # size of one cross on the new work
+    original_width_mm: float | None = None  # width measured on the garment: copy/trace at the exact size
     cross_bold: bool = True            # each leg sewn three times (False: once)
-    thread_colors: list[str] = field(default_factory=list)  # recolour chart threads, in order
+    # copy/trace: the operator's thread for colour 1, 2, ... (required: nothing is chosen automatically)
+    thread_colors: list[str] = field(default_factory=list)
     # Monogram (optional)
     text: str = ""
     layout: str = "three"
@@ -68,7 +71,26 @@ def _union_bounds(layers: list[Layer], ppm: float):
     return (min(b[0] for b in bs), min(b[1] for b in bs), max(b[2] for b in bs), max(b[3] for b in bs))
 
 
-IMAGE_MODES = ("auto", "artwork", "photo", "copy")
+IMAGE_MODES = ("auto", "artwork", "photo", "copy", "trace")
+
+
+def _is_placeholder(t) -> bool:
+    return bool(re.fullmatch(r"C\d+", t.code)) and t.name.startswith("Colour ")
+
+
+def operator_threads(current: list, choices: list[str], matcher: ThreadMatcher) -> list:
+    """Threads for copy/trace colours. Measured colours are only placeholders:
+    every one must be given a thread by the operator."""
+    out = []
+    for i, t in enumerate(current):
+        v = (choices[i] if i < len(choices) else "") or ""
+        if v.strip():
+            out.append(matcher.resolve(v))
+        elif _is_placeholder(t):
+            raise ValueError(f"Choose a thread for colour {i + 1} (measured shade {t.hex}).")
+        else:
+            out.append(t)  # a chart saved with threads already chosen
+    return out
 PHOTO_FINISH = {"clean": 1.4, "fast": 2.5}  # connector length that gets sewn instead of trimmed
 
 
@@ -79,6 +101,8 @@ class Composition:
     mode: str                                 # "artwork", "photo", "copy" or "none"
     chart: Chart | None = None
     chart_debug: dict = field(default_factory=dict)
+    trace: object | None = None
+    trace_threads: list = field(default_factory=list)
 
 
 def build(req: DesignRequest, s, matcher: ThreadMatcher) -> Composition:
@@ -102,14 +126,27 @@ def build(req: DesignRequest, s, matcher: ThreadMatcher) -> Composition:
                                            n_threads=req.copy_threads, stitches_across=req.stitches_across,
                                            symmetry=req.symmetry)
         mode = "copy"
+    trace, trace_threads = None, []
     if chart is not None:
-        if req.thread_colors:
-            threads = list(chart.threads)
-            for i, value in enumerate(req.thread_colors[:len(threads)]):
-                if value:
-                    threads[i] = matcher.resolve(value)
-            chart = Chart(chart.cells, threads, chart.fabric_hex, chart.info)
+        threads = operator_threads(chart.threads, req.thread_colors, matcher)
+        info = dict(chart.info)
+        info.setdefault("measured_colours", [t.hex for t in chart.threads])
+        chart = Chart(chart.cells, threads, chart.fabric_hex, info)
+        cross_mm = req.cross_mm
+        if req.original_width_mm:
+            # exact replica: same real size as the original
+            cross_mm = req.original_width_mm / chart.size[0]
+            if not 1.0 <= cross_mm <= 10.0:
+                raise ValueError(f"That width gives {cross_mm:.2f} mm per cross; it must be 1-10 mm.")
+            req.cross_mm = round(cross_mm, 3)
         photo_blocks, photo_size = chart_blocks(chart, req.cross_mm, req.cross_bold)
+    elif req.image is not None and req.image_mode == "trace":
+        width = req.original_width_mm or req.image_width_mm
+        trace = trace_embroidery(imaging.load_rgba(req.image), width, ppm, crop=req.crop,
+                                 n_threads=req.copy_threads)
+        trace_threads = operator_threads(placeholder_threads(trace.colours), req.thread_colors, matcher)
+        image_layers = trace_layers(trace, trace_threads)
+        mode = "trace"
     elif req.image is not None:
         rgba = imaging.load_rgba(req.image)
         mode = req.image_mode
@@ -171,7 +208,7 @@ def build(req: DesignRequest, s, matcher: ThreadMatcher) -> Composition:
         frame = lettering.frame_layer(allb, req.frame, color, req.frame_width_mm)
         if frame:
             layers.append(frame)
-    return Composition(layers, photo_blocks, mode, chart, chart_debug)
+    return Composition(layers, photo_blocks, mode, chart, chart_debug, trace, trace_threads)
 
 
 def needle_plan(blocks: list[planner.ColorBlock], needles: int) -> dict:
@@ -244,7 +281,8 @@ def run(req: DesignRequest, out_dir: str | Path) -> dict:
     files = export.write_files(pattern, out, name, req.formats)
     preview = out / f"{name}-preview.png"
     density = out / f"{name}-density.png"
-    fabric_preview = req.fabric_color or (comp.chart.fabric_hex if comp.chart is not None else "#E9E6E1")
+    fabric_preview = req.fabric_color or (comp.chart.fabric_hex if comp.chart is not None
+                                          else comp.trace.fabric_hex if comp.trace is not None else "#E9E6E1")
     export.render_preview(pattern, blocks, preview, fabric_hex=fabric_preview)
     report = export.stats(pattern, blocks, s)
     report["density"] = export.density_map(pattern, density, s)
@@ -287,6 +325,14 @@ def run(req: DesignRequest, out_dir: str | Path) -> dict:
             import cv2
             cv2.imwrite(str(out / f"{name}-overlay.png"), comp.chart_debug["overlay_bgr"])
             report["chart"]["overlay"] = f"{name}-overlay.png"
+        render_pattern_sheet(comp.chart, out / f"{name}-pattern.png", out / f"{name}-pattern.pdf",
+                             cross_mm=req.cross_mm, title=f"Cross-stitch pattern - {name}")
+        report["chart"]["pattern_sheet"] = [f"{name}-pattern.png", f"{name}-pattern.pdf"]
+    if comp.trace is not None:
+        render_trace(comp.trace, out / f"{name}-drawing.png", comp.trace_threads, fabric_hex=fabric_preview)
+        report["trace"] = {"size_mm": [round(v, 1) for v in comp.trace.size_mm],
+                           "measured_colours": comp.trace.colours, "drawing": f"{name}-drawing.png",
+                           **comp.trace.info}
     plan = needle_plan(blocks, req.needles)
     report["needle_plan"] = plan
     report["fabric"] = req.fabric

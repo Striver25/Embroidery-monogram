@@ -63,7 +63,7 @@
       <div class="hint">Logos and crests are sewn as clean shapes; photos use realistic photo-stitch.</div>
       <div class="row">
         <div><label>Picture type</label><select name="image_mode" id="image_mode">
-          <option value="auto" selected>Auto-detect</option><option value="artwork">Logo / artwork</option><option value="photo">Photo (realistic)</option><option value="copy">Copy cross-stitch from a photo</option></select></div>
+          <option value="auto" selected>Auto-detect</option><option value="artwork">Logo / artwork</option><option value="photo">Photo (realistic)</option><option value="copy">Copy embroidery: cross-stitch replica</option><option value="trace">Copy embroidery: exact trace (any style)</option></select></div>
         <div><label>Photo shape</label><select name="photo_shape">{% for sh in photo_shapes %}<option {% if sh == 'oval' %}selected{% endif %}>{{ sh }}</option>{% endfor %}</select></div>
       </div>
       <div class="row">
@@ -79,20 +79,27 @@
       <div class="checks" style="margin-top:8px"><label><input type="checkbox" name="remove_enclosed"> Remove enclosed background areas</label></div>
 
       <div id="copybox">
-        <b style="font-size:13px">Copy existing embroidery</b>
+        <b style="font-size:13px" id="copyTitle">Copy existing embroidery</b>
         <div class="hint">Drag on the photo to select one motif (leave out labels, seams and other motifs).
-          Best results: straight-on, sharp photo with each cross at least ~6 pixels wide.</div>
+          Best results: straight-on, sharp, well-lit photo.</div>
         <div class="canvaswrap"><canvas id="photoCanvas" height="10"></canvas></div>
         <input type="hidden" name="crop" id="crop">
         <div class="row">
-          <div><label>Crosses across (optional)</label><input type="number" name="stitches_across" id="stitches_across" min="3" max="600" placeholder="auto"></div>
-          <div><label>Thread colours</label><input type="number" name="copy_threads" id="copy_threads" value="1" min="1" max="6"></div>
+          <div><label>Width on the garment (mm)</label><input type="number" name="original_width_mm" id="original_width_mm" min="5" max="500" step="0.5" placeholder="measure it"></div>
+          <div><label>Thread colours in it</label><input type="number" name="copy_threads" id="copy_threads" value="1" min="1" max="6"></div>
         </div>
-        <div class="row">
-          <div><label>Symmetry assist</label><select name="symmetry" id="symmetry"><option value="auto" selected>auto</option><option value="on">on</option><option value="off">off</option></select></div>
-          <div><label>Cross size (mm)</label><input type="number" name="cross_mm" id="cross_mm" value="2.5" min="1" max="10" step="0.1"></div>
+        <div class="hint" id="widthHint">Measure the embroidery's width on the garment to copy it at exactly the same size.</div>
+        <div class="cross-only">
+          <div class="row">
+            <div><label>Crosses across (optional)</label><input type="number" name="stitches_across" id="stitches_across" min="3" max="600" placeholder="auto"></div>
+            <div><label>Symmetry assist</label><select name="symmetry" id="symmetry"><option value="auto" selected>auto</option><option value="on">on</option><option value="off">off</option></select></div>
+          </div>
+          <div class="row">
+            <div><label>Cross size (mm)</label><input type="number" name="cross_mm" id="cross_mm" value="2.5" min="1" max="10" step="0.1"></div>
+            <div class="checks" style="align-self:end;padding-bottom:8px"><label><input type="checkbox" name="cross_bold" checked> Bold crosses</label></div>
+          </div>
+          <div class="hint">Cross size is used when no garment width is entered.</div>
         </div>
-        <div class="checks" style="margin-top:8px"><label><input type="checkbox" name="cross_bold" checked> Bold crosses (each leg sewn 3×)</label></div>
         <div class="tools"><button type="button" id="readBtn" class="secondary">Read pattern</button></div>
         <div id="copyMsg" class="hint"></div>
         <div id="editor" style="display:none">
@@ -104,8 +111,15 @@
             <button type="button" id="mirrorRBtn" title="Copy the right half onto the left half">Mirror right → left</button>
             <a id="overlayLink" target="_blank" class="hint" style="align-self:center">check detected grid ↗</a>
           </div>
-          <div id="threadRows"></div>
           <div id="chartInfo" class="hint"></div>
+        </div>
+        <div id="traceView" style="display:none">
+          <div class="hint" style="margin-top:8px">Redrawn pattern (measured colours; 10 mm grid):</div>
+          <div class="canvaswrap"><img id="traceImg" alt="Redrawn pattern" style="width:100%;border-radius:6px;border:1px solid var(--line)"></div>
+        </div>
+        <div id="threadBox" style="display:none">
+          <div style="font-size:13px;margin-top:10px"><b>Thread colours</b> – choose the thread for each colour found:</div>
+          <div id="threadRows"></div>
         </div>
       </div>
     </fieldset>
@@ -160,11 +174,26 @@ const photoCanvas = document.getElementById('photoCanvas'), pctx = photoCanvas.g
 const chartCanvas = document.getElementById('chartCanvas'), cctx = chartCanvas.getContext('2d');
 const PALETTE = {{ palette_json | tojson }};
 let photo = null, sel = null, dragFrom = null, chart = null, cells = null, history = [];
-const showCopy = () => copybox.classList.toggle('on', modeSel.value === 'copy');
+let colours = [];          // measured colours (hex) of the last reading
+const isCopy = () => modeSel.value === 'copy' || modeSel.value === 'trace';
+const showCopy = () => {
+  copybox.classList.toggle('on', isCopy());
+  const trace = modeSel.value === 'trace';
+  document.querySelectorAll('.cross-only').forEach(el => el.style.display = trace ? 'none' : '');
+  document.getElementById('copyTitle').textContent = trace ? 'Exact trace of existing embroidery (any stitch style)' : 'Cross-stitch replica';
+  document.getElementById('widthHint').textContent = trace
+    ? 'Required: the embroidery\'s width measured on the garment, so the copy is exactly the same size.'
+    : 'Optional: the embroidery\'s width on the garment; the cross size is then calculated so the copy is the same size.';
+  resetReading();
+};
+function resetReading() {
+  chart = null; cells = null; colours = [];
+  ['editor', 'traceView', 'threadBox'].forEach(id => document.getElementById(id).style.display = 'none');
+}
 modeSel.addEventListener('change', showCopy); showCopy();
 
 fileInput.addEventListener('change', () => {
-  const f = fileInput.files[0]; chart = null; document.getElementById('editor').style.display = 'none';
+  const f = fileInput.files[0]; resetReading();
   if (!f) return;
   const img = new Image();
   img.onload = () => { photo = img; sel = null; document.getElementById('crop').value = ''; drawPhoto(); };
@@ -202,13 +231,24 @@ document.getElementById('readBtn').addEventListener('click', async () => {
   if (!fileInput.files[0]) { msg.textContent = 'Choose a photo of the embroidery first.'; return; }
   const fd = new FormData();
   fd.append('image', fileInput.files[0]);
-  for (const k of ['crop', 'stitches_across', 'copy_threads', 'symmetry']) fd.append(k, document.getElementById(k).value);
+  fd.append('style', modeSel.value === 'trace' ? 'trace' : 'cross');
+  for (const k of ['crop', 'stitches_across', 'copy_threads', 'symmetry', 'original_width_mm']) fd.append(k, document.getElementById(k).value);
   msg.textContent = 'Reading the embroidery…';
   try {
     const res = await fetch('/api/extract', { method: 'POST', body: fd });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed');
+    resetReading();
+    if (data.style === 'trace') {
+      colours = data.colours;
+      document.getElementById('traceImg').src = data.drawing + '?t=' + Date.now();
+      document.getElementById('traceView').style.display = '';
+      buildThreadRows();
+      msg.textContent = `Traced ${data.size_mm[0]} × ${data.size_mm[1]} mm, ${colours.length} colour(s) found. Choose the threads, then Digitize.`;
+      return;
+    }
     chart = data.chart; cells = chart.rows.map(r => [...r].map(ch => ch === '.' ? 0 : +ch)); history = [];
+    colours = chart.threads.map(t => t.hex);
     document.getElementById('overlayLink').href = data.overlay;
     buildThreadRows(); drawChart(); document.getElementById('editor').style.display = '';
     const i = chart.info;
@@ -221,17 +261,25 @@ document.getElementById('readBtn').addEventListener('click', async () => {
 function threadHex(k) {
   const sel_ = document.querySelector(`select[name=thread_color_${k}]`);
   const t = sel_ && sel_.value ? PALETTE.find(p => p.code === sel_.value) : null;
-  return t ? t.hex : chart.threads[k - 1].hex;
+  return t ? t.hex : colours[k - 1];
 }
 function buildThreadRows() {
+  // The operator decides every thread: selectors start empty, the swatch shows the measured shade.
   const wrap = document.getElementById('threadRows'); wrap.innerHTML = '';
-  chart.threads.forEach((t, i) => {
-    const opts = PALETTE.map(p => `<option value="${esc(p.code)}" ${p.code === t.code ? 'selected' : ''}>${esc(p.code)} ${esc(p.name)}</option>`).join('');
+  colours.forEach((hex, i) => {
+    const opts = '<option value="">— choose thread —</option>' +
+      PALETTE.map(p => `<option value="${esc(p.code)}">${esc(p.code)} ${esc(p.name)}</option>`).join('');
     const row = document.createElement('div'); row.className = 'threadrow';
-    row.innerHTML = `<span><span class="sw" style="background:${esc(t.hex)}"></span>Colour ${i + 1}</span><select name="thread_color_${i + 1}">${opts}</select>`;
+    row.innerHTML = `<span title="measured shade ${esc(hex)}"><span class="sw" style="background:${esc(hex)}"></span>Colour ${i + 1}</span>` +
+      `<select name="thread_color_${i + 1}">${opts}</select>`;
     wrap.appendChild(row);
-    row.querySelector('select').addEventListener('change', drawChart);
+    row.querySelector('select').addEventListener('change', e => {
+      const t = PALETTE.find(p => p.code === e.target.value);
+      e.target.style.boxShadow = t ? `inset 6px 0 0 ${t.hex}` : '';
+      if (cells) drawChart();
+    });
   });
+  document.getElementById('threadBox').style.display = colours.length ? '' : 'none';
 }
 function cellSize() { return Math.max(4, Math.floor(Math.min(900 / cells[0].length, 700 / cells.length))); }
 function drawChart() {
@@ -250,10 +298,11 @@ function drawChart() {
     cctx.strokeStyle = threadHex(v);
     cctx.beginPath(); cctx.moveTo(x + m, y + c - m); cctx.lineTo(x + c - m, y + m); cctx.moveTo(x + m, y + m); cctx.lineTo(x + c - m, y + c - m); cctx.stroke();
   }
-  const n = cells.flat().filter(Boolean).length, mm = +document.getElementById('cross_mm').value || 2.5;
-  document.getElementById('chartInfo').textContent = `${W} × ${H} crosses (${n} stitched) → ${(W * mm).toFixed(0)} × ${(H * mm).toFixed(0)} mm at ${mm} mm per cross`;
+  const n = cells.flat().filter(Boolean).length, gw = +document.getElementById('original_width_mm').value;
+  const mm = gw ? gw / W : (+document.getElementById('cross_mm').value || 2.5);
+  document.getElementById('chartInfo').textContent = `${W} × ${H} crosses (${n} stitched) → ${(W * mm).toFixed(0)} × ${(H * mm).toFixed(0)} mm at ${mm.toFixed(2)} mm per cross` + (gw ? ' (same size as the original)' : '');
 }
-document.getElementById('cross_mm').addEventListener('input', () => chart && drawChart());
+['cross_mm', 'original_width_mm'].forEach(id => document.getElementById(id).addEventListener('input', () => cells && drawChart()));
 let paintVal = null;
 function cellAt(e) {
   const [fx, fy] = canvasFrac(e, chartCanvas);
@@ -290,6 +339,15 @@ document.getElementById('mirrorRBtn').addEventListener('click', () => mirror(fal
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
+  if (isCopy()) {
+    if (!colours.length) { out.innerHTML = '<div class="err">Click “Read pattern” first.</div>'; return; }
+    const missing = colours.map((_, i) => i + 1).filter(k => !document.querySelector(`select[name=thread_color_${k}]`).value);
+    if (missing.length) {
+      out.innerHTML = `<div class="err">Choose a thread for colour ${missing.join(', ')} first.</div>`;
+      document.getElementById('threadBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+  }
   go.disabled = true; go.textContent = 'Digitizing…';
   try {
     const fd = new FormData(form);
@@ -306,6 +364,13 @@ form.addEventListener('submit', async (e) => {
     out.innerHTML = `<div class="err">${esc(err.message)}</div>`;
   } finally { go.disabled = false; go.textContent = 'Digitize'; }
 });
+function extras(d) {
+  const r = d.report, base = d.report_url.replace(/[^/]+$/, '');
+  let h = '';
+  if (r.chart && r.chart.pattern_sheet) h += `<a href="${base}${esc(r.chart.pattern_sheet[1])}">Pattern sheet (PDF)</a><a href="${base}${esc(r.chart.pattern_sheet[0])}" target="_blank">Pattern sheet (PNG)</a>`;
+  if (r.trace) h += `<a href="${base}${esc(r.trace.drawing)}" target="_blank">Redrawn pattern</a>`;
+  return h;
+}
 function render(d) {
   const r = d.report;
   const colors = r.colors.map(c => `<tr><td>${c.sequence}</td><td><span class="sw" style="background:${esc(c.hex)}"></span>${esc(c.code)} ${esc(c.name)}</td>
@@ -327,7 +392,7 @@ function render(d) {
       <div class="stat"><b>${r.trims}</b><span>trims</span></div>
     </div>
     <table><thead><tr><th>#</th><th>Thread</th><th>Stitches</th><th>Length</th><th>Stitch types</th></tr></thead><tbody>${colors}</tbody></table>
-    <div class="downloads" style="margin-top:12px">${files}<a href="${d.worksheet_url}">Operator worksheet</a><a href="${d.report_url}">Report (JSON)</a></div>`;
+    <div class="downloads" style="margin-top:12px">${files}<a href="${d.worksheet_url}">Operator worksheet</a>${extras(d)}<a href="${d.report_url}">Report (JSON)</a></div>`;
 }
 </script>
 </body>

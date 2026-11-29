@@ -90,7 +90,10 @@ def test_reads_chart_from_photo(pitch, angle, blur):
     assert iou(truth, chart.cells) >= 0.95
     assert chart.info["stitch_px"][0] == pytest.approx(pitch, rel=0.04)
     assert abs(chart.info["straightened_deg"] + angle) <= 0.6
-    assert chart.threads[0].name in {"Tan", "Camel", "Gold", "Old Gold", "Skin Medium"}
+    # colours are measured, not named: the operator picks the thread
+    assert chart.threads[0].name == "Colour 1"
+    r, g, b = (int(chart.threads[0].hex[i:i + 2], 16) for i in (1, 3, 5))
+    assert r > g > b and r > 140          # a warm gold/tan shade, like the thread drawn
 
 
 def test_stitch_count_override_and_crop():
@@ -200,7 +203,9 @@ def test_pipeline_copy_recolour(tmp_path):
 def test_cli_copy_then_sew_edited_chart(tmp_path, capsys):
     path = tmp_path / "emb.png"
     Image.fromarray(embroidery_photo(motif(), 9, seed=2)[..., :3]).save(path)
-    assert main(["-i", str(path), "--mode", "copy", "-n", "a", "-o", str(tmp_path)]) == 0
+    assert main(["-i", str(path), "--mode", "copy", "-n", "a", "-o", str(tmp_path)]) == 2   # no thread chosen
+    assert "Choose a thread for colour 1" in capsys.readouterr().err
+    assert main(["-i", str(path), "--mode", "copy", "--thread", "T012", "-n", "a", "-o", str(tmp_path)]) == 0
     capsys.readouterr()
     chart = json.loads((tmp_path / "a-chart.json").read_text())
     chart["rows"][0] = "1" * len(chart["rows"][0])          # edit: fill the top row
@@ -233,3 +238,86 @@ def test_web_extract_then_digitize_chart(tmp_path):
     bad = client.post("/api/extract", data={"image": (io.BytesIO(b"x"), "a.png"), "crop": "1,2,3"},
                       content_type="multipart/form-data")
     assert bad.status_code == 400
+
+
+# ---------------------------------------------------------------- exact size, pattern sheet, trace, threads
+def test_replica_is_exact_size_with_pattern_sheet(tmp_path):
+    path = tmp_path / "emb.png"
+    Image.fromarray(embroidery_photo(motif(), 9, seed=5)[..., :3]).save(path)
+    report = run(DesignRequest(image=str(path), image_mode="copy", original_width_mm=60, thread_colors=["T012"],
+                               formats=["dst"], name="rep"), tmp_path)
+    assert report["size_mm"][0] == pytest.approx(60, abs=0.6)
+    assert report["chart"]["cross_mm"] == pytest.approx(60 / report["chart"]["stitches_wide"], abs=0.01)
+    for f in report["chart"]["pattern_sheet"]:
+        assert (tmp_path / f).stat().st_size > 1000
+    assert (tmp_path / "rep-pattern.pdf").read_bytes()[:4] == b"%PDF"
+
+
+def _satin_embroidery_photo(width_px=520):
+    """A two-colour non-cross-stitch embroidery: a filled gold ring and a red bar, with thread texture."""
+    rng = np.random.default_rng(0)
+    h = int(width_px * 0.8)
+    img = np.zeros((h, width_px, 3), np.float32)
+    img[:] = (30, 60, 110)                                   # blue fabric
+    ring = np.zeros((h, width_px), np.uint8)
+    cv2.circle(ring, (width_px // 3, h // 2), width_px // 5, 1, width_px // 18)
+    bar = np.zeros((h, width_px), np.uint8)
+    cv2.rectangle(bar, (int(width_px * 0.62), int(h * 0.2)), (int(width_px * 0.82), int(h * 0.8)), 1, -1)
+    stripes = (np.sin(np.arange(width_px)[None, :] * 1.3 + np.arange(h)[:, None] * 0.9) * 12)[..., None]
+    img = np.where(ring[..., None] > 0, np.array((214, 168, 40), np.float32) + stripes, img)
+    img = np.where(bar[..., None] > 0, np.array((170, 25, 35), np.float32) + stripes, img)
+    img += rng.normal(0, 3, img.shape)
+    img = cv2.GaussianBlur(np.clip(img, 0, 255).astype(np.uint8), (0, 0), 0.8)
+    xs = np.nonzero((ring | bar).any(axis=0))[0]
+    return img, (xs.max() - xs.min() + 1)
+
+
+def test_trace_redraws_any_embroidery_at_exact_size(tmp_path):
+    img, stitched_px = _satin_embroidery_photo()
+    path = tmp_path / "satin.png"
+    Image.fromarray(img).save(path)
+    with pytest.raises(ValueError, match="Choose a thread"):
+        run(DesignRequest(image=str(path), image_mode="trace", copy_threads=2, original_width_mm=80), tmp_path / "x")
+    report = run(DesignRequest(image=str(path), image_mode="trace", copy_threads=2, original_width_mm=80,
+                               thread_colors=["T012", "T021"], text="", formats=["dst"], name="tr"), tmp_path)
+    assert report["image_mode"] == "trace"
+    assert report["size_mm"][0] == pytest.approx(80, abs=1.5)        # embroidery width, not selection width
+    measured = report["trace"]["measured_colours"]
+    assert len(measured) == 2
+    reds = [h for h in measured if int(h[1:3], 16) > 2 * int(h[3:5], 16)]
+    golds = [h for h in measured if int(h[1:3], 16) > 150 and int(h[3:5], 16) > 110]
+    assert reds and golds, measured
+    names = {c["name"] for c in report["colors"]}
+    assert names == {"Gold", "Red"}
+    types = set().union(*(c["stitch_types"] for c in report["colors"]))
+    assert types & {"satin", "fill"}
+    assert (tmp_path / report["trace"]["drawing"]).exists()
+
+
+def test_same_thread_may_be_chosen_for_two_colours(tmp_path):
+    img, _ = _satin_embroidery_photo()
+    path = tmp_path / "satin.png"
+    Image.fromarray(img).save(path)
+    report = run(DesignRequest(image=str(path), image_mode="trace", copy_threads=2, original_width_mm=60,
+                               thread_colors=["T001", "T001"], text="", formats=["dst"]), tmp_path)
+    assert {c["name"] for c in report["colors"]} == {"White"}
+
+
+def test_web_requires_thread_choice_and_traces(tmp_path):
+    img, _ = _satin_embroidery_photo()
+    buf = io.BytesIO()
+    Image.fromarray(img).save(buf, "PNG")
+    png = buf.getvalue()
+    upload = lambda: (io.BytesIO(png), "s.png")         # the test client closes each upload
+    client = create_app(tmp_path).test_client()
+    res = client.post("/api/extract", data={"image": upload(), "style": "trace", "copy_threads": "2",
+                                            "original_width_mm": "80"}, content_type="multipart/form-data")
+    assert res.status_code == 200, res.get_json()
+    data = res.get_json()
+    assert len(data["colours"]) == 2 and client.get(data["drawing"]).status_code == 200
+    form = {"image_mode": "trace", "copy_threads": "2", "original_width_mm": "80", "text": "", "formats": ["dst"]}
+    res = client.post("/api/digitize", data={**form, "image": upload()}, content_type="multipart/form-data")
+    assert res.status_code == 400 and "Choose a thread" in res.get_json()["error"]
+    res = client.post("/api/digitize", data={**form, "image": upload(), "thread_color_1": "T012",
+                                             "thread_color_2": "T021"}, content_type="multipart/form-data")
+    assert res.status_code == 200, res.get_json()

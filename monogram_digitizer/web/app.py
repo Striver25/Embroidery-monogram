@@ -18,6 +18,7 @@ from ..photo import SHAPES
 from ..extract import Chart, extract_chart, render_chart
 from ..imaging import load_rgba
 from ..pipeline import DesignRequest, run
+from ..trace import render_trace, trace_embroidery
 from ..threads import ThreadMatcher
 from ..threads import DEFAULT_PALETTE
 
@@ -45,6 +46,19 @@ def _crop_or_none(value: str):
     if len(crop) != 4 or not all(0.0 <= c <= 1.0 for c in crop) or crop[2] <= crop[0] or crop[3] <= crop[1]:
         raise ValueError("Invalid selection.")
     return crop
+
+
+def _float_or_none(value: str, lo: float, hi: float, name: str):
+    v = (value or "").strip()
+    if not v:
+        return None
+    try:
+        x = float(v)
+    except ValueError:
+        raise ValueError(f"Invalid number for {name}")
+    if not lo <= x <= hi:
+        raise ValueError(f"{name} must be between {lo:g} and {hi:g} mm.")
+    return x
 
 
 def _int_or_none(value: str, lo: int, hi: int, name: str):
@@ -126,6 +140,7 @@ def create_app(jobs_dir: str | Path | None = None) -> Flask:
                 stitches_across=_int_or_none(f.get("stitches_across", ""), 3, 600, "Stitches across"),
                 symmetry=f.get("symmetry", "auto"),
                 cross_mm=num("cross_mm", 2.5),
+                original_width_mm=_float_or_none(f.get("original_width_mm", ""), 5, 500, "Width on the garment"),
                 cross_bold=f.get("cross_bold", "on") == "on",
                 thread_colors=[f.get(f"thread_color_{i}", "") for i in range(1, 7)],
             )
@@ -156,6 +171,25 @@ def create_app(jobs_dir: str | Path | None = None) -> Flask:
             return jsonify(error="Choose a photo of the embroidery first."), 400
         if Path(upload.filename).suffix.lower() not in ALLOWED_IMAGES:
             return jsonify(error="Upload a PNG, JPG, WEBP, BMP or GIF image."), 400
+        style = f.get("style", "cross")
+        if style == "trace":
+            try:
+                width = _float_or_none(f.get("original_width_mm", ""), 5, 500, "Width on the garment")
+                if not width:
+                    raise ValueError("Enter the width of the embroidery as measured on the garment (mm).")
+                tr = trace_embroidery(load_rgba(upload.read()), width, 10.0,
+                                      crop=_crop_or_none(f.get("crop", "")),
+                                      n_threads=_int_or_none(f.get("copy_threads", ""), 1, 6, "Colours") or 1)
+            except ValueError as e:
+                return jsonify(error=str(e)), 400
+            except Exception as e:
+                app.logger.exception("trace failed")
+                return jsonify(error=f"Reading the embroidery failed: {e}"), 500
+            job_id = uuid.uuid4().hex
+            (jobs / job_id).mkdir(parents=True)
+            render_trace(tr, jobs / job_id / "drawing.png")
+            return jsonify(id=job_id, style="trace", colours=tr.colours, fabric_hex=tr.fabric_hex,
+                           size_mm=[round(v, 1) for v in tr.size_mm], drawing=f"/jobs/{job_id}/drawing.png")
         try:
             symmetry = f.get("symmetry", "auto")
             if symmetry not in ("auto", "on", "off"):
@@ -176,7 +210,7 @@ def create_app(jobs_dir: str | Path | None = None) -> Flask:
         import cv2
         cv2.imwrite(str(d / "overlay.png"), dbg["overlay_bgr"])
         render_chart(chart, d / "chart.png")
-        return jsonify(id=job_id, chart=chart.to_json(), overlay=f"/jobs/{job_id}/overlay.png",
+        return jsonify(id=job_id, style="cross", chart=chart.to_json(), overlay=f"/jobs/{job_id}/overlay.png",
                        chart_image=f"/jobs/{job_id}/chart.png")
 
     @app.get("/jobs/<job_id>/<path:filename>")

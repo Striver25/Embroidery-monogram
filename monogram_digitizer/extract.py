@@ -117,18 +117,29 @@ def _thread_probability(rgb: np.ndarray, n_threads: int):
         raise ValueError("No embroidery found: the selection looks like plain fabric.")
     prob = np.clip((df - noise) / (hi - noise), 0, 1).astype(np.float32)
 
-    # Only the most thread-like pixels (top 6 % by distance from the fabric):
-    # edge pixels are thread blended with fabric and would dull the colour.
-    strong = lab[df >= np.percentile(df[prob > 0.5], 94)].reshape(-1, 3) if (prob > 0.5).any() \
-        else lab[prob > 0].reshape(-1, 3)
-    k = max(1, min(n_threads, len(strong)))
+    thread_px = lab[prob > 0.5].reshape(-1, 3)
+    thread_df = df[prob > 0.5].ravel()
+    if len(thread_px) < 20:
+        thread_px, thread_df = lab[prob > 0].reshape(-1, 3), df[prob > 0].ravel()
+    k = max(1, min(n_threads, len(thread_px)))
     if k == 1:
-        T = np.median(strong, axis=0)[None]
+        groups = [np.ones(len(thread_px), bool)]
     else:
+        # Group all thread pixels by colour (lightness at half weight, like above)...
         cv2.setRNGSeed(1)
-        _, _, T = cv2.kmeans(strong.astype(np.float32), k, None,
-                             (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.5), 3,
-                             cv2.KMEANS_PP_CENTERS)
+        _, lbl, _ = cv2.kmeans((thread_px * w).astype(np.float32), k, None,
+                               (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 40, 0.3), 4,
+                               cv2.KMEANS_PP_CENTERS)
+        groups = [lbl.ravel() == i for i in range(k)]
+    # ...and take each colour from its purest pixels (top 25 % by distance from
+    # the fabric): edge pixels are thread blended with fabric and dull the colour.
+    T = []
+    for g in groups:
+        if not g.any():
+            continue
+        px_, d_ = thread_px[g], thread_df[g]
+        T.append(np.median(px_[d_ >= np.percentile(d_, 75)], axis=0))
+    T = np.array(T, np.float32)
     return prob, lab, fabric, T
 
 
@@ -393,21 +404,26 @@ def _extend_mirror(cells: np.ndarray, axis_col: float) -> np.ndarray:
 
 
 # ---------------------------------------------------------------- public API
+def crop_image(rgb: np.ndarray, crop) -> np.ndarray:
+    """Crop by (x0, y0, x1, y1) in pixels, or in fractions when all values are <= 1."""
+    if not crop:
+        return rgb
+    H0, W0 = rgb.shape[:2]
+    x0, y0, x1, y1 = crop
+    if max(crop) <= 1.0:
+        x0, x1, y0, y1 = x0 * W0, x1 * W0, y0 * H0, y1 * H0
+    x0, y0 = max(0, int(x0)), max(0, int(y0))
+    x1, y1 = min(W0, int(math.ceil(x1))), min(H0, int(math.ceil(y1)))
+    if x1 - x0 < 10 or y1 - y0 < 10:
+        raise ValueError("The selected area is too small.")
+    return rgb[y0:y1, x0:x1]
+
+
 def extract_chart(rgba: np.ndarray, matcher: ThreadMatcher, crop=None, n_threads: int = 1,
                   stitches_across: int | None = None, stitch_px: float | None = None,
                   symmetry: str = "auto", sensitivity: float = 0.0) -> tuple[Chart, dict]:
     """Photo of cross-stitch embroidery -> (Chart, debug images/info)."""
-    rgb = np.ascontiguousarray(rgba[..., :3])
-    H0, W0 = rgb.shape[:2]
-    if crop:
-        x0, y0, x1, y1 = crop
-        if max(crop) <= 1.0:  # fractions
-            x0, x1, y0, y1 = x0 * W0, x1 * W0, y0 * H0, y1 * H0
-        x0, y0 = max(0, int(x0)), max(0, int(y0))
-        x1, y1 = min(W0, int(math.ceil(x1))), min(H0, int(math.ceil(y1)))
-        if x1 - x0 < 10 or y1 - y0 < 10:
-            raise ValueError("The selected area is too small.")
-        rgb = rgb[y0:y1, x0:x1]
+    rgb = crop_image(np.ascontiguousarray(rgba[..., :3]), crop)
     h, w = rgb.shape[:2]
     S = float(np.clip(MAX_WORK_PX / max(h, w), 1.0, 4.0))
     work = cv2.resize(rgb, (round(w * S), round(h * S)), interpolation=cv2.INTER_CUBIC)
@@ -497,7 +513,9 @@ def extract_chart(rgba: np.ndarray, matcher: ThreadMatcher, crop=None, n_threads
         px_ = np.array(c, np.float32).reshape(1, 1, 3)
         return tuple(int(v) for v in np.clip(cv2.cvtColor(px_, cv2.COLOR_LAB2RGB)[0, 0] * 255, 0, 255))
 
-    threads = [matcher.nearest(lab_to_rgb(t)) for t in thread_labs]
+    # Colours are measured, not matched to a thread: the operator chooses the threads.
+    threads = [Thread(f"C{i}", f"Colour {i}", "#%02X%02X%02X" % lab_to_rgb(t))
+               for i, t in enumerate(thread_labs, start=1)]
     fr = lab_to_rgb(fabric_lab)
     chart = Chart(cells, threads, "#%02X%02X%02X" % fr, {
         "stitch_px": [round(float(px / S), 2), round(float(py / S), 2)],
@@ -538,6 +556,86 @@ def render_chart(chart: Chart, path: str | Path, cell: int = 14, fabric_hex: str
         cv2.line(img, (x + m, y + cell - m), (x + cell - m, y + m), col, max(2, cell // 6), cv2.LINE_AA)
         cv2.line(img, (x + m, y + m), (x + cell - m, y + cell - m), col, max(2, cell // 6), cv2.LINE_AA)
     cv2.imwrite(str(path), img)
+
+
+def _sheet_font(size: int):
+    from PIL import ImageFont
+    for name in ("DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "arial.ttf",
+                 "C:/Windows/Fonts/arial.ttf", "/Library/Fonts/Arial.ttf"):
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            continue
+    return ImageFont.load_default(size=size)
+
+
+def _draw_symbol(draw, kind: int, x: float, y: float, c: float, ink=(20, 20, 20)):
+    """Distinct, printable symbol per colour (drawn as shapes, no special font needed)."""
+    m, w = c * 0.22, max(1, int(c / 9))
+    x0, y0, x1, y1 = x + m, y + m, x + c - m, y + c - m
+    k = kind % 6
+    if k == 0:
+        draw.line([(x0, y1), (x1, y0)], fill=ink, width=w); draw.line([(x0, y0), (x1, y1)], fill=ink, width=w)
+    elif k == 1:
+        draw.ellipse([x0, y0, x1, y1], outline=ink, width=w)
+    elif k == 2:
+        draw.rectangle([x0, y0, x1, y1], fill=ink)
+    elif k == 3:
+        draw.polygon([((x0 + x1) / 2, y0), (x1, y1), (x0, y1)], fill=ink)
+    elif k == 4:
+        draw.polygon([((x0 + x1) / 2, y0), (x1, (y0 + y1) / 2), ((x0 + x1) / 2, y1), (x0, (y0 + y1) / 2)], outline=ink, width=w)
+    else:
+        r = (x1 - x0) / 4
+        draw.ellipse([(x0 + x1) / 2 - r, (y0 + y1) / 2 - r, (x0 + x1) / 2 + r, (y0 + y1) / 2 + r], fill=ink)
+
+
+def render_pattern_sheet(chart: Chart, png_path, pdf_path=None, cross_mm: float | None = None,
+                         title: str = "Cross-stitch pattern", cell: int = 18) -> None:
+    """Printable pattern: symbol per colour, grid with bold lines and numbers every 10, colour key."""
+    from PIL import Image, ImageDraw
+    from .threads import hex_to_rgb
+    H, W = chart.cells.shape
+    font, small, big = _sheet_font(13), _sheet_font(11), _sheet_font(18)
+    mx, my = 44, 70
+    legend_h = 34 + 22 * len(chart.threads)
+    img = Image.new("RGB", (W * cell + 2 * mx, H * cell + my + 30 + legend_h), "white")
+    d = ImageDraw.Draw(img)
+    size = f"{W} x {H} crosses"
+    if cross_mm:
+        size += f"  =  {W * cross_mm:.0f} x {H * cross_mm:.0f} mm at {cross_mm:g} mm per cross"
+    d.text((mx, 12), title, fill=(0, 0, 0), font=big)
+    d.text((mx, 38), size, fill=(60, 60, 60), font=font)
+    for r, c in zip(*np.nonzero(chart.cells)):
+        k = int(chart.cells[r, c]) - 1
+        rgb = hex_to_rgb(chart.threads[k].hex)
+        tint = tuple(int(v + (255 - v) * 0.55) for v in rgb)
+        x, y = mx + c * cell, my + r * cell
+        d.rectangle([x, y, x + cell, y + cell], fill=tint)
+        _draw_symbol(d, k, x, y, cell)
+    for i in range(W + 1):
+        bold = i % 10 == 0
+        d.line([(mx + i * cell, my), (mx + i * cell, my + H * cell)], fill=(0, 0, 0) if bold else (190, 190, 190),
+               width=2 if bold else 1)
+        if bold and i:
+            d.text((mx + i * cell - 8, my - 16), str(i), fill=(0, 0, 0), font=small)
+    for j in range(H + 1):
+        bold = j % 10 == 0
+        d.line([(mx, my + j * cell), (mx + W * cell, my + j * cell)], fill=(0, 0, 0) if bold else (190, 190, 190),
+               width=2 if bold else 1)
+        if bold and j:
+            d.text((mx - 26, my + j * cell - 7), str(j), fill=(0, 0, 0), font=small)
+    y = my + H * cell + 24
+    d.text((mx, y), "Colour key", fill=(0, 0, 0), font=font)
+    for k, t in enumerate(chart.threads):
+        yy = y + 22 + 22 * k
+        rgb = hex_to_rgb(t.hex)
+        d.rectangle([mx, yy, mx + 18, yy + 18], fill=tuple(int(v + (255 - v) * 0.55) for v in rgb), outline=(0, 0, 0))
+        _draw_symbol(d, k, mx, yy, 18)
+        n = int((chart.cells == k + 1).sum())
+        d.text((mx + 28, yy + 1), f"{t.code}  {t.name}  ({t.hex})  -  {n} crosses", fill=(0, 0, 0), font=font)
+    img.save(png_path)
+    if pdf_path:
+        img.save(pdf_path, "PDF", resolution=150)
 
 
 # ---------------------------------------------------------------- stitching
