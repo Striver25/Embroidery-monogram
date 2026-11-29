@@ -21,11 +21,14 @@ python -m monogram_digitizer -t AJB --layout three --letter-height 25 --frame ci
 python -m monogram_digitizer -i samples/crest.jpg --width 55 -t "Brown" --layout text \
        --letter-height 12 --fabric towel --needles 6 -f dst -o output
 
-# Photo (realistic photo stitch) for a 12-needle Tajima
-python -m monogram_digitizer -i portrait.jpg --mode photo --width 90 --colors 10 --needles 12 \
-       --photo-shape oval -t "Grandma Rose" --layout text --letter-height 10 -f dst -o output
+# Photo (realistic photo stitch) on the Tajima JCS-T1201 (default machine: DST, 12 needles)
+python -m monogram_digitizer -i portrait.jpg --mode photo --width 90 --colors 10 \
+       --photo-shape oval -t "Grandma Rose" --layout text --letter-height 10 --hoop round-18cm -o output
 
-pytest   # 28 tests, including re-reading every exported format
+# Another machine: --machine sets format and needle count
+python -m monogram_digitizer -t AJB --machine brother -o output
+
+pytest   # 38 tests, including re-reading every exported format
 ```
 
 ## How it works
@@ -67,7 +70,16 @@ Options: `--photo-shape` rectangle / oval / circle / cutout (background removed)
 size: aim for at least ~40 mm face height. Photo stitch has many trims (shown in the report and
 sew-time estimate); a multi-needle machine with automatic trimmers is recommended.
 
-## Tajima / DST
+## Tajima JCS-T1201 / DST
+
+The default machine preset is the **Tajima JCS-T1201** (12 needles, 1 head): DST output, 12 needles,
+round tubular hoops (default `round-15cm`). Other presets: `multi-needle-dst`, `brother`, `janome`,
+`melco-bernina`, `husqvarna-pfaff`, `singer` (`--machine`, or the Machine menu in the web app).
+
+Round hoops are checked by the design's diagonal (its corners must clear the ring). Usable diameter
+is assumed to be nominal minus 20 mm; adjust `HOOPS` in `config.py` to match your actual frames.
+In photo designs, needles are reserved for the monogram/frame thread so the job never needs a
+mid-design re-thread.
 
 DST is the default output. Trims are written as the standard 3-jump trim code and each thread
 change as a colour stop; the design name is written to the DST label (`LA:`, 16 characters).

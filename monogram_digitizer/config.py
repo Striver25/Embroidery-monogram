@@ -7,8 +7,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 
-# Usable sewing field (width, height) in mm for common hoop sizes.
+# Usable sewing field (width, height) in mm. Round tubular hoops (industrial
+# machines such as Tajima) are listed by nominal diameter; their usable
+# diameter is taken as nominal - 20 mm to keep the presser foot clear of the
+# frame. Check against your own hoops' markings.
 HOOPS: dict[str, tuple[float, float]] = {
+    "round-9cm": (70.0, 70.0),
+    "round-12cm": (100.0, 100.0),
+    "round-15cm": (130.0, 130.0),
+    "round-18cm": (160.0, 160.0),
+    "round-21cm": (190.0, 190.0),
+    "round-24cm": (220.0, 220.0),
+    "round-30cm": (280.0, 280.0),
     "4x4": (100.0, 100.0),
     "5x7": (130.0, 180.0),
     "6x10": (160.0, 260.0),
@@ -16,6 +26,33 @@ HOOPS: dict[str, tuple[float, float]] = {
     "8x12": (200.0, 300.0),
     "cap": (130.0, 60.0),
 }
+
+ROUND_HOOPS = {name for name in HOOPS if name.startswith("round-")}
+DEFAULT_HOOP = "round-15cm"
+
+
+def fits_hoop(hoop: str, width: float, height: float, margin: float = 5.0) -> tuple[bool, bool]:
+    """(fits as is, fits only when rotated 90 degrees)."""
+    hw, hh = HOOPS[hoop]
+    if hoop in ROUND_HOOPS:
+        ok = (width ** 2 + height ** 2) ** 0.5 <= hw - margin  # design corners must clear the ring
+        return ok, False
+    fits = width <= hw - margin and height <= hh - margin
+    rotated = height <= hw - margin and width <= hh - margin
+    return fits, rotated and not fits
+
+
+# Machine presets: file format and needle count to default to.
+MACHINES: dict[str, dict] = {
+    "tajima-jcs-t1201": {"label": "Tajima JCS-T1201 (12 needles, 1 head)", "format": "dst", "needles": 12},
+    "multi-needle-dst": {"label": "Other industrial multi-needle (DST)", "format": "dst", "needles": 15},
+    "brother": {"label": "Brother / Baby Lock (PES)", "format": "pes", "needles": 1},
+    "janome": {"label": "Janome (JEF)", "format": "jef", "needles": 1},
+    "melco-bernina": {"label": "Melco / Bernina (EXP)", "format": "exp", "needles": 1},
+    "husqvarna-pfaff": {"label": "Husqvarna Viking / Pfaff (VP3)", "format": "vp3", "needles": 1},
+    "singer": {"label": "Singer (XXX)", "format": "xxx", "needles": 1},
+}
+DEFAULT_MACHINE = "tajima-jcs-t1201"
 
 # Output formats supported by the exporter (via pyembroidery).
 FORMATS: dict[str, str] = {

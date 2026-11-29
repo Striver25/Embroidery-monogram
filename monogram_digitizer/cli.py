@@ -5,7 +5,7 @@ import argparse
 import json
 import sys
 
-from .config import FABRICS, FORMATS, HOOPS
+from .config import DEFAULT_HOOP, DEFAULT_MACHINE, FABRICS, FORMATS, HOOPS, MACHINES
 from .lettering import FRAMES, LAYOUTS
 from .pipeline import DesignRequest, run
 
@@ -36,8 +36,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--frame", choices=FRAMES, default="none")
     p.add_argument("--frame-color")
     p.add_argument("--fabric", choices=list(FABRICS), default="standard")
-    p.add_argument("--hoop", choices=list(HOOPS), default="5x7")
-    p.add_argument("--needles", type=int, default=1)
+    p.add_argument("--machine", choices=list(MACHINES), default=DEFAULT_MACHINE,
+                   help="sets the default format and needle count (default: Tajima JCS-T1201)")
+    p.add_argument("--hoop", choices=list(HOOPS), default=DEFAULT_HOOP)
+    p.add_argument("--needles", type=int, help="override the machine's needle count")
     p.add_argument("-f", "--format", action="append", choices=list(FORMATS),
                    help="output format, repeatable (default dst)")
     p.add_argument("--palette", help="JSON thread chart for your brand")
@@ -52,7 +54,9 @@ def main(argv: list[str] | None = None) -> int:
                         remove_enclosed=a.remove_enclosed,
                         text=a.text, layout=a.layout, letter_height_mm=a.letter_height, font_path=a.font,
                         text_color=a.text_color, frame=a.frame, frame_color=a.frame_color, fabric=a.fabric,
-                        hoop=a.hoop, needles=a.needles, formats=a.format or ["dst"], palette_path=a.palette,
+                        machine=a.machine, hoop=a.hoop,
+                        needles=a.needles or MACHINES[a.machine]["needles"],
+                        formats=a.format or [MACHINES[a.machine]["format"]], palette_path=a.palette,
                         name=a.name)
     try:
         report = run(req, a.out)

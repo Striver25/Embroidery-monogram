@@ -87,18 +87,12 @@
     <fieldset>
       <legend>Production</legend>
       <label>Machine</label>
-      <select id="machine">
-        <option value="dst" data-needles="12" selected>Tajima (DST)</option>
-        <option value="dst" data-needles="15">Other industrial multi-needle (DST)</option>
-        <option value="pes" data-needles="1">Brother / Baby Lock (PES)</option>
-        <option value="jef" data-needles="1">Janome (JEF)</option>
-        <option value="exp" data-needles="1">Melco / Bernina (EXP)</option>
-        <option value="vp3" data-needles="1">Husqvarna Viking / Pfaff (VP3)</option>
-        <option value="xxx" data-needles="1">Singer (XXX)</option>
+      <select id="machine" name="machine">{% for key, m in machines.items() %}
+        <option value="{{ key }}" data-format="{{ m.format }}" data-needles="{{ m.needles }}" {% if key == default_machine %}selected{% endif %}>{{ m.label }}</option>{% endfor %}
       </select>
       <div class="row">
         <div><label>Fabric</label><select name="fabric">{% for fb in fabrics %}<option>{{ fb }}</option>{% endfor %}</select></div>
-        <div><label>Hoop</label><select name="hoop">{% for h, s in hoops.items() %}<option value="{{ h }}" {% if h == '5x7' %}selected{% endif %}>{{ h }} ({{ s[0]|int }}×{{ s[1]|int }} mm)</option>{% endfor %}</select></div>
+        <div><label>Hoop</label><select name="hoop">{% for h, s in hoops.items() %}<option value="{{ h }}" {% if h == default_hoop %}selected{% endif %}>{% if h.startswith('round-') %}Round {{ h[6:] }} (≈{{ s[0]|int }} mm field){% else %}{{ h }} ({{ s[0]|int }}×{{ s[1]|int }} mm){% endif %}</option>{% endfor %}</select></div>
       </div>
       <div class="row">
         <div><label>Needles on machine</label><input type="number" name="needles" id="needles" value="12" min="1" max="20"></div>
@@ -117,7 +111,7 @@ const form = document.getElementById('form'), out = document.getElementById('res
 const machine = document.getElementById('machine');
 machine.addEventListener('change', () => {
   const opt = machine.selectedOptions[0];
-  document.querySelectorAll('input[name=formats]').forEach(cb => { cb.checked = cb.value === opt.value; });
+  document.querySelectorAll('input[name=formats]').forEach(cb => { cb.checked = cb.value === opt.dataset.format; });
   document.getElementById('needles').value = opt.dataset.needles;
 });
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));

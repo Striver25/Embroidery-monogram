@@ -11,7 +11,7 @@ from pathlib import Path
 
 from flask import Flask, abort, jsonify, render_template, request, send_from_directory
 
-from ..config import FABRICS, FORMATS, HOOPS
+from ..config import DEFAULT_HOOP, DEFAULT_MACHINE, FABRICS, FORMATS, HOOPS, MACHINES
 from ..lettering import FRAMES, LAYOUTS
 from ..photo import SHAPES
 from ..pipeline import DesignRequest, run
@@ -39,6 +39,7 @@ def create_app(jobs_dir: str | Path | None = None) -> Flask:
     @app.get("/")
     def index():
         return render_template("index.html", fabrics=list(FABRICS), hoops=HOOPS, formats=FORMATS,
+                               machines=MACHINES, default_machine=DEFAULT_MACHINE, default_hoop=DEFAULT_HOOP,
                                layouts=LAYOUTS, frames=FRAMES, palette=DEFAULT_PALETTE,
                                photo_shapes=SHAPES)
 
@@ -76,8 +77,9 @@ def create_app(jobs_dir: str | Path | None = None) -> Flask:
                 frame=f.get("frame", "none"),
                 frame_color=f.get("frame_color") or None,
                 fabric=f.get("fabric", "standard"),
-                hoop=f.get("hoop", "5x7"),
-                needles=num("needles", 1, int),
+                machine=f.get("machine", DEFAULT_MACHINE),
+                hoop=f.get("hoop", DEFAULT_HOOP),
+                needles=num("needles", 12, int),
                 formats=formats,
                 name=f.get("name") or "design",
             )

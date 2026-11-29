@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from . import export, imaging, lettering, photo, planner
-from .config import FORMATS, HOOPS, settings_for
+from .config import DEFAULT_HOOP, DEFAULT_MACHINE, FORMATS, HOOPS, MACHINES, fits_hoop, settings_for
 from .layers import Layer
 from .threads import ThreadMatcher, load_palette
 
@@ -40,8 +40,9 @@ class DesignRequest:
     frame_width_mm: float = 2.5
     # Production
     fabric: str = "standard"
-    hoop: str = "5x7"
-    needles: int = 1
+    machine: str = DEFAULT_MACHINE      # key of config.MACHINES (for labels and defaults)
+    hoop: str = DEFAULT_HOOP
+    needles: int = 12
     formats: list[str] = field(default_factory=lambda: ["dst"])
     palette_path: str | None = None
     name: str = "design"
@@ -85,7 +86,15 @@ def build(req: DesignRequest, s, matcher: ThreadMatcher) -> Composition:
         if mode == "auto":
             mode = "photo" if photo.looks_like_photo(rgba) else "artwork"
         if mode == "photo":
-            colors = req.max_colors if req.needles <= 1 else min(req.max_colors, req.needles)
+            colors = req.max_colors
+            if req.needles > 1:
+                # keep needles free for the monogram / frame threads
+                reserved = set()
+                if req.text.strip():
+                    reserved.add(matcher.resolve(req.text_color))
+                if req.frame != "none":
+                    reserved.add(matcher.resolve(req.frame_color or req.text_color))
+                colors = max(1, min(req.max_colors, req.needles - len(reserved)))
             opt = photo.PhotoOptions(width_mm=req.image_width_mm, colors=colors, shape=req.photo_shape,
                                      fabric_hex=req.fabric_color, detail=req.photo_detail,
                                      angle=req.photo_angle)
@@ -159,6 +168,7 @@ def write_worksheet(path: Path, name: str, report: dict, plan: dict) -> None:
     lines = [
         f"DESIGN WORKSHEET - {name}",
         "=" * 48,
+        f"Machine:       {report['machine']}",
         f"Size:          {w} x {h} mm   (hoop {report['hoop']['name']})",
         f"Stitches:      {report['stitch_count']:,}",
         f"Trims:         {report['trims']:,}",
@@ -188,6 +198,8 @@ def run(req: DesignRequest, out_dir: str | Path) -> dict:
             raise ValueError(f"Unsupported format '{f}'. Choose from: {', '.join(FORMATS)}")
     if req.hoop not in HOOPS:
         raise ValueError(f"Unknown hoop '{req.hoop}'. Choose from: {', '.join(HOOPS)}")
+    if req.machine not in MACHINES:
+        raise ValueError(f"Unknown machine '{req.machine}'. Choose from: {', '.join(MACHINES)}")
 
     s = settings_for(req.fabric)
     matcher = ThreadMatcher(load_palette(req.palette_path))
@@ -210,14 +222,13 @@ def run(req: DesignRequest, out_dir: str | Path) -> dict:
     warnings = []
     hw, hh = HOOPS[req.hoop]
     w, h = report["size_mm"]
-    margin = 5.0
-    fits = w <= hw - margin and h <= hh - margin
-    fits_rotated = h <= hw - margin and w <= hh - margin
+    fits, fits_rotated = fits_hoop(req.hoop, w, h)
     report["hoop"] = {"name": req.hoop, "field_mm": [hw, hh], "fits": bool(fits),
-                      "fits_rotated_90": bool(fits_rotated and not fits)}
+                      "fits_rotated_90": bool(fits_rotated)}
     if not fits:
-        warnings.append(f"Design {w}x{h} mm does not fit the {req.hoop} hoop ({hw}x{hh} mm, 5 mm margin)"
-                        + ("; it fits if rotated 90 degrees." if fits_rotated else "; reduce the size."))
+        shape = f"{hw:g} mm usable diameter" if hw == hh and req.hoop.startswith("round-") else f"{hw:g}x{hh:g} mm"
+        warnings.append(f"Design {w}x{h} mm does not fit the {req.hoop} hoop ({shape}, 5 mm margin)"
+                        + ("; it fits if rotated 90 degrees." if fits_rotated else "; use a larger hoop or reduce the size."))
     n_threads = len({b.thread for b in blocks})
     if req.needles > 1 and n_threads > req.needles:
         warnings.append(f"{n_threads} thread colours but the machine has {req.needles} needles: "
@@ -238,6 +249,7 @@ def run(req: DesignRequest, out_dir: str | Path) -> dict:
     report["needle_plan"] = plan
     report["fabric"] = req.fabric
     report["needles"] = req.needles
+    report["machine"] = f"{MACHINES[req.machine]['label']}, set to {req.needles} needle(s)"
     report["files"] = {k: Path(v).name for k, v in files.items()}
     report["preview"] = preview.name
     report["density_map"] = density.name
