@@ -14,8 +14,16 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="monogram_digitizer",
                                 description="Convert a picture and/or monogram into machine embroidery files.")
     p.add_argument("-i", "--image", help="PNG/JPG artwork (logo, crest, line art)")
+    p.add_argument("--mode", choices=["auto", "artwork", "photo"], default="auto",
+                   help="artwork = clean shapes; photo = realistic photo stitch (default: detect)")
     p.add_argument("--width", type=float, default=60.0, help="stitched width of the picture in mm")
     p.add_argument("--colors", type=int, default=6, help="maximum thread colours for the picture")
+    p.add_argument("--photo-shape", choices=["rectangle", "oval", "circle", "cutout"], default="oval")
+    p.add_argument("--photo-finish", choices=["clean", "fast"], default="clean",
+                   help="clean: no visible connectors, more trims; fast: fewer trims")
+    p.add_argument("--photo-angle", type=float, default=0.0, help="photo stitch row direction in degrees")
+    p.add_argument("--photo-detail", action="store_true", help="extra running stitch on strong dark edges")
+    p.add_argument("--fabric-color", help="hex colour of the garment; photo highlights let it show through")
     p.add_argument("--bg-tolerance", type=float, default=28.0, help="background removal tolerance")
     p.add_argument("--keep-background", action="store_true", help="stitch the whole image, background included")
     p.add_argument("--remove-enclosed", action="store_true",
@@ -37,7 +45,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-o", "--out", default="output")
     a = p.parse_args(argv)
 
-    req = DesignRequest(image=a.image, image_width_mm=a.width, max_colors=a.colors,
+    req = DesignRequest(image=a.image, image_mode=a.mode, image_width_mm=a.width, max_colors=a.colors,
+                        photo_shape=a.photo_shape, photo_finish=a.photo_finish, photo_angle=a.photo_angle,
+                        photo_detail=a.photo_detail, fabric_color=a.fabric_color,
                         background_tolerance=a.bg_tolerance, keep_background=a.keep_background,
                         remove_enclosed=a.remove_enclosed,
                         text=a.text, layout=a.layout, letter_height_mm=a.letter_height, font_path=a.font,
@@ -49,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, FileNotFoundError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    summary = {k: report[k] for k in ("size_mm", "stitch_count", "trims", "color_changes",
+    summary = {k: report[k] for k in ("image_mode", "size_mm", "stitch_count", "trims", "color_changes",
                                       "estimated_minutes", "files", "warnings")}
     summary["colors"] = [f"{c['sequence']}. {c['code']} {c['name']} ({c['stitches']} st, ~{c['thread_m']} m)"
                          for c in report["colors"]]

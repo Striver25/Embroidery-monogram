@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Polygon
 from shapely.ops import unary_union
 
 from . import stitches as st
@@ -19,11 +19,29 @@ from .layers import Layer
 from .threads import Thread
 
 
+# An empty run in a block means "trim here": the next move must not be sewn,
+# because a travel stitch would show across open fabric.
+TRIM: st.Run = []
+
+
+def _guard_travel(runs: list[st.Run], geom, tol: float = 0.25) -> list[st.Run]:
+    """Insert TRIM markers where the straight move between runs leaves ``geom``."""
+    safe = geom.buffer(tol)
+    out: list[st.Run] = []
+    for r in runs:
+        if out and out[-1] and math.dist(out[-1][-1], r[0]) > 0.4 \
+                and not safe.contains(LineString([out[-1][-1], r[0]])):
+            out.append(TRIM)
+        out.append(r)
+    return out
+
+
 @dataclass
 class ColorBlock:
     thread: Thread
     runs: list[st.Run] = field(default_factory=list)
     kinds: dict[str, int] = field(default_factory=dict)  # stitch-type usage, for the report
+    trim_distance: float | None = None  # override: photo layers trim sooner to hide connectors
 
 
 # ---------------------------------------------------------------- raster -> vector
@@ -211,7 +229,7 @@ def _region_jobs(layer: Layer, s: Settings) -> list[_Job]:
 
         ordered_under = order_runs(underlay, None)
         ordered_top = order_runs(top, ordered_under[-1][-1] if ordered_under else None)
-        runs = ordered_under + ordered_top
+        runs = _guard_travel(ordered_under + ordered_top, geom.buffer(s.pull_comp / 2))
         if runs:
             jobs.append(_Job(runs, kind))
     return jobs
@@ -244,6 +262,8 @@ def plan(layers: list[Layer], s: Settings) -> list[ColorBlock]:
         while jobs:
             i = 0 if cur is None else min(range(len(jobs)), key=lambda k: math.dist(cur, jobs[k].start))
             job = jobs.pop(i)
+            if block.runs:
+                block.runs.append(TRIM)  # separate shapes: never sew a connector across the gap
             block.runs.extend(job.runs)
             block.kinds[job.kind] = block.kinds.get(job.kind, 0) + 1
             cur = job.runs[-1][-1]

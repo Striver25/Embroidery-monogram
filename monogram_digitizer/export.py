@@ -54,19 +54,27 @@ def build_pattern(blocks: list[ColorBlock], s: Settings) -> pe.EmbPattern:
         pattern.add_stitch_absolute(pe.JUMP, (p[0] - cx) * UNITS_PER_MM, (p[1] - cy) * UNITS_PER_MM)
 
     for bi, block in enumerate(blocks):
-        t = pe.EmbThread()
-        t.set_hex_color(block.thread.hex)
-        t.description = block.thread.name
-        t.catalog_number = block.thread.code
-        pattern.add_thread(t)
-        if bi > 0:
-            pattern.color_change()
+        if bi == 0 or block.thread != blocks[bi - 1].thread:
+            t = pe.EmbThread()
+            t.set_hex_color(block.thread.hex)
+            t.description = block.thread.name
+            t.catalog_number = block.thread.code
+            pattern.add_thread(t)
+            if bi > 0:
+                pattern.color_change()
 
-        runs = [_clean(r, s.min_stitch_len) for r in block.runs if len(r) > 0]
+        # Empty runs are forced-trim markers from the planner.
+        runs, force = [], set()
+        for r in block.runs:
+            if not r:
+                force.add(len(runs))
+            else:
+                runs.append(_clean(r, s.min_stitch_len))
+        trim_at = block.trim_distance or s.trim_distance
         last = None
         for ri, run in enumerate(runs):
             start = run[0]
-            if last is None or math.dist(last, start) > s.trim_distance:
+            if last is None or ri in force or math.dist(last, start) > trim_at:
                 if last is not None:
                     pattern.trim()
                 jump(start)
@@ -82,7 +90,7 @@ def build_pattern(blocks: list[ColorBlock], s: Settings) -> pe.EmbPattern:
                     stitch(q)
                 prev = p
             nxt = runs[ri + 1][0] if ri + 1 < len(runs) else None
-            if nxt is None or math.dist(prev, nxt) > s.trim_distance:
+            if nxt is None or (ri + 1) in force or math.dist(prev, nxt) > trim_at:
                 for p in _tie(prev, run[-2] if len(run) > 1 else prev, s.tie_len):
                     stitch(p)
             last = prev
@@ -119,9 +127,30 @@ def _segments(pattern: pe.EmbPattern):
             break
 
 
+def _stop_colours(blocks):
+    out = []
+    for i, b in enumerate(blocks):
+        if i == 0 or b.thread != blocks[i - 1].thread:
+            out.append(b.thread.rgb)
+    return out
+
+
+def _stop_blocks(blocks):
+    """Merge consecutive blocks with the same thread (they are one machine colour stop)."""
+    out = []
+    for b in blocks:
+        if out and out[-1][0] == b.thread:
+            for k, v in b.kinds.items():
+                out[-1][1][k] = out[-1][1].get(k, 0) + v
+        else:
+            out.append((b.thread, dict(b.kinds)))
+    return out
+
+
 def stats(pattern: pe.EmbPattern, blocks: list[ColorBlock], s: Settings) -> dict:
-    lengths = [0.0] * len(blocks)
-    counts = [0] * len(blocks)
+    stops = _stop_blocks(blocks)
+    lengths = [0.0] * len(stops)
+    counts = [0] * len(stops)
     longest = 0.0
     for c, a, b in _segments(pattern):
         d = math.dist(a, b)
@@ -134,41 +163,47 @@ def stats(pattern: pe.EmbPattern, blocks: list[ColorBlock], s: Settings) -> dict
         "size_mm": [round(float(x1 - x0) / UNITS_PER_MM, 1), round(float(y1 - y0) / UNITS_PER_MM, 1)],
         "stitch_count": total,
         "trims": pattern.count_stitch_commands(pe.TRIM),
-        "color_changes": max(0, len(blocks) - 1),
+        "color_changes": max(0, len(stops) - 1),
         "longest_stitch_mm": round(float(longest), 2),
-        "estimated_minutes": round(total / s.stitches_per_minute + 0.3 * len(blocks), 1),
+        # sewing + ~2 s per trim + ~20 s per colour stop
+        "estimated_minutes": round(total / s.stitches_per_minute
+                                   + pattern.count_stitch_commands(pe.TRIM) * 2 / 60 + 0.3 * len(stops), 1),
         "colors": [
-            {"sequence": i + 1, "code": b.thread.code, "name": b.thread.name, "hex": b.thread.hex,
+            {"sequence": i + 1, "code": t.code, "name": t.name, "hex": t.hex,
              "stitches": counts[i],
              # ~1.15 x sewn length for the top thread (take-up through the fabric)
              "thread_m": round(lengths[i] * 1.15 / 1000, 1),
-             "stitch_types": b.kinds}
-            for i, b in enumerate(blocks)
+             "stitch_types": kinds}
+            for i, (t, kinds) in enumerate(stops)
         ],
     }
 
 
 def render_preview(pattern: pe.EmbPattern, blocks: list[ColorBlock], path: Path,
                    scale: float = 8.0, fabric_hex: str = "#E9E6E1") -> None:
+    """Thread simulation: drawn at 2x and downsampled for smooth, realistic strokes."""
+    ss = 2
+    k = scale * ss
     x0, y0, x1, y1 = (v / UNITS_PER_MM for v in pattern.bounds())
     margin = 4.0
-    w, h = int((x1 - x0 + 2 * margin) * scale), int((y1 - y0 + 2 * margin) * scale)
+    w, h = int((x1 - x0 + 2 * margin) * k), int((y1 - y0 + 2 * margin) * k)
     img = Image.new("RGB", (max(w, 1), max(h, 1)), fabric_hex)
     draw = ImageDraw.Draw(img)
-    rgb = [b.thread.rgb for b in blocks]
-    tw = max(2, int(0.38 * scale))
+    rgb = _stop_colours(blocks)
+    tw = max(2, round(0.42 * k))           # ~0.4 mm thread
 
     def px(p):
-        return ((p[0] - x0 + margin) * scale, (p[1] - y0 + margin) * scale)
+        return ((p[0] - x0 + margin) * k, (p[1] - y0 + margin) * k)
 
     for c, a, b in _segments(pattern):
         base = rgb[min(c, len(rgb) - 1)]
-        dark = tuple(int(v * 0.62) for v in base)
-        light = tuple(min(255, int(v + (255 - v) * 0.35)) for v in base)
+        edge = tuple(int(v * 0.72) for v in base)
+        light = tuple(min(255, int(v + (255 - v) * 0.30)) for v in base)
         pa, pb = px(a), px(b)
-        draw.line([pa, pb], fill=dark, width=tw + 1)
-        draw.line([pa, pb], fill=base, width=tw)
-        draw.line([pa, pb], fill=light, width=1)  # thread sheen
+        draw.line([pa, pb], fill=edge, width=tw)
+        draw.line([pa, pb], fill=base, width=max(1, tw - 2))
+        draw.line([pa, pb], fill=light, width=max(1, tw // 4))  # thread sheen
+    img = img.resize((max(1, w // ss), max(1, h // ss)), Image.LANCZOS)
     img.save(path)
 
 

@@ -50,13 +50,24 @@
 <main>
   <form id="form" class="card">
     <fieldset>
-      <legend>Artwork (optional)</legend>
+      <legend>Picture (optional)</legend>
       <input type="file" name="image" accept="image/*">
-      <div class="hint">Logos, crests and line art work best. Photos are simplified to flat colours.</div>
+      <div class="hint">Logos and crests are sewn as clean shapes; photos use realistic photo-stitch.</div>
       <div class="row">
-        <div><label>Width (mm)</label><input type="number" name="image_width_mm" value="60" min="5" max="400" step="1"></div>
-        <div><label>Max colours</label><input type="number" name="max_colors" value="6" min="1" max="15"></div>
+        <div><label>Picture type</label><select name="image_mode" id="image_mode">
+          <option value="auto" selected>Auto-detect</option><option value="artwork">Logo / artwork</option><option value="photo">Photo (realistic)</option></select></div>
+        <div><label>Photo shape</label><select name="photo_shape">{% for sh in photo_shapes %}<option {% if sh == 'oval' %}selected{% endif %}>{{ sh }}</option>{% endfor %}</select></div>
       </div>
+      <div class="row">
+        <div><label>Width (mm)</label><input type="number" name="image_width_mm" value="80" min="5" max="400" step="1"></div>
+        <div><label>Max thread colours</label><input type="number" name="max_colors" value="8" min="1" max="15"></div>
+      </div>
+      <div class="row">
+        <div><label>Photo finish</label><select name="photo_finish">
+          <option value="clean" selected>Clean (more trims)</option><option value="fast">Fast (fewer trims)</option></select></div>
+        <div><label>Fabric colour</label><input type="text" name="fabric_color" placeholder="e.g. #FFFFFF" maxlength="7"></div>
+      </div>
+      <div class="hint">Fabric colour (optional): photo highlights are left unstitched so the fabric shows through.</div>
       <div class="checks" style="margin-top:8px"><label><input type="checkbox" name="remove_enclosed"> Remove enclosed background areas</label></div>
     </fieldset>
     <fieldset>
@@ -75,16 +86,26 @@
     </fieldset>
     <fieldset>
       <legend>Production</legend>
+      <label>Machine</label>
+      <select id="machine">
+        <option value="dst" data-needles="12" selected>Tajima (DST)</option>
+        <option value="dst" data-needles="15">Other industrial multi-needle (DST)</option>
+        <option value="pes" data-needles="1">Brother / Baby Lock (PES)</option>
+        <option value="jef" data-needles="1">Janome (JEF)</option>
+        <option value="exp" data-needles="1">Melco / Bernina (EXP)</option>
+        <option value="vp3" data-needles="1">Husqvarna Viking / Pfaff (VP3)</option>
+        <option value="xxx" data-needles="1">Singer (XXX)</option>
+      </select>
       <div class="row">
         <div><label>Fabric</label><select name="fabric">{% for fb in fabrics %}<option>{{ fb }}</option>{% endfor %}</select></div>
         <div><label>Hoop</label><select name="hoop">{% for h, s in hoops.items() %}<option value="{{ h }}" {% if h == '5x7' %}selected{% endif %}>{{ h }} ({{ s[0]|int }}×{{ s[1]|int }} mm)</option>{% endfor %}</select></div>
       </div>
       <div class="row">
-        <div><label>Needles on machine</label><input type="number" name="needles" value="1" min="1" max="20"></div>
+        <div><label>Needles on machine</label><input type="number" name="needles" id="needles" value="12" min="1" max="20"></div>
         <div><label>File name</label><input type="text" name="name" value="design" maxlength="60"></div>
       </div>
       <label>Formats</label>
-      <div class="checks">{% for f, desc in formats.items() %}<label title="{{ desc }}"><input type="checkbox" name="formats" value="{{ f }}" {% if f in ('dst','pes') %}checked{% endif %}> {{ f|upper }}</label>{% endfor %}</div>
+      <div class="checks">{% for f, desc in formats.items() %}<label title="{{ desc }}"><input type="checkbox" name="formats" value="{{ f }}" {% if f == 'dst' %}checked{% endif %}> {{ f|upper }}</label>{% endfor %}</div>
     </fieldset>
     <button id="go" type="submit">Digitize</button>
   </form>
@@ -93,6 +114,12 @@
 </main>
 <script>
 const form = document.getElementById('form'), out = document.getElementById('result'), go = document.getElementById('go');
+const machine = document.getElementById('machine');
+machine.addEventListener('change', () => {
+  const opt = machine.selectedOptions[0];
+  document.querySelectorAll('input[name=formats]').forEach(cb => { cb.checked = cb.value === opt.value; });
+  document.getElementById('needles').value = opt.dataset.needles;
+});
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -118,6 +145,7 @@ function render(d) {
       <figure><img src="${d.density}?t=${Date.now()}" alt="Density map"><figcaption>Density: green normal, red = stacked layers</figcaption></figure>
     </div>
     ${warns}
+    <div class="hint" style="margin:8px 0">Sewn as: <b>${esc(r.image_mode === 'none' ? 'monogram' : r.image_mode)}</b> · Needles: ${esc(r.needle_plan.needles.map(n => n.needle + '=' + n.name).join(', '))}</div>
     <div class="stats">
       <div class="stat"><b>${r.size_mm[0]} × ${r.size_mm[1]}</b><span>size (mm)</span></div>
       <div class="stat"><b>${r.stitch_count.toLocaleString()}</b><span>stitches</span></div>
@@ -126,7 +154,7 @@ function render(d) {
       <div class="stat"><b>${r.trims}</b><span>trims</span></div>
     </div>
     <table><thead><tr><th>#</th><th>Thread</th><th>Stitches</th><th>Length</th><th>Stitch types</th></tr></thead><tbody>${colors}</tbody></table>
-    <div class="downloads" style="margin-top:12px">${files}<a href="${d.report_url}">Report (JSON)</a></div>`;
+    <div class="downloads" style="margin-top:12px">${files}<a href="${d.worksheet_url}">Operator worksheet</a><a href="${d.report_url}">Report (JSON)</a></div>`;
 }
 </script>
 </body>

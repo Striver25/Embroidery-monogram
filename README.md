@@ -1,10 +1,11 @@
 # Monogram Digitizer
 
-Turns a picture (logo, crest, line art) and/or monogram initials into an
+Turns a picture (logo, crest, line art, or a **photo**) and/or monogram initials into an
 embroidery machine file: **DST** (Tajima/industrial), **PES** (Brother, Baby Lock),
 **JEF** (Janome), **EXP** (Melco, Bernina), **VP3** (Husqvarna Viking, Pfaff) or **XXX** (Singer).
 Each job also produces a stitch preview, a thread-density map and a production report
-(stitch count, sew time, thread per colour, colour sequence, hoop fit, warnings).
+(stitch count, sew time, thread per colour, colour sequence, hoop fit, warnings) and an
+**operator worksheet** with the needle set-up.
 
 ## Quick start
 
@@ -20,7 +21,11 @@ python -m monogram_digitizer -t AJB --layout three --letter-height 25 --frame ci
 python -m monogram_digitizer -i samples/crest.jpg --width 55 -t "Brown" --layout text \
        --letter-height 12 --fabric towel --needles 6 -f dst -o output
 
-pytest   # 18 tests, including re-reading every exported format
+# Photo (realistic photo stitch) for a 12-needle Tajima
+python -m monogram_digitizer -i portrait.jpg --mode photo --width 90 --colors 10 --needles 12 \
+       --photo-shape oval -t "Grandma Rose" --layout text --letter-height 10 -f dst -o output
+
+pytest   # 28 tests, including re-reading every exported format
 ```
 
 ## How it works
@@ -35,6 +40,40 @@ pytest   # 18 tests, including re-reading every exported format
 | 6. Stitch generation | `stitches.py` | Tatami with staggered brick pattern, satin with per-stroke angle (letters are split by stroke direction so curves stitch radially), split satin for long spans, edge-walk / zig-zag / perpendicular underlay, pull compensation |
 | 7. Sequencing | `planner.py`, `export.py` | Nearest-neighbour ordering, tie-in/tie-off locks, trims for jumps > 2.5 mm, max stitch length 7 mm, colour changes |
 | 8. Export & QA | `export.py`, `pipeline.py` | Machine files via pyembroidery, preview render, density map, hoop/needle checks, JSON report |
+
+## Photo stitch (`photo.py`)
+
+Photos are not posterised. They are stitched the way commercial "photo stitch" works:
+
+1. **Enhance**: local contrast (CLAHE) and gentle sharpening.
+2. **Pick threads**: greedy selection from your thread chart. Start from the darkest and
+   lightest tones, then repeatedly add the thread that most reduces the picture's colour error.
+3. **Mix**: every point is expressed as a blend of its best *pair* of threads (e.g. 70 % Skin Medium
+   + 30 % Brown). Mixing very different threads (orange + blue = grey) is penalised because it
+   looks speckled up close.
+4. **Dithered rows**: all threads share one grid of rows at one angle. Each row has a dither
+   threshold, and the thread whose share covers that threshold sews that stretch of the row.
+   Result: a single, even layer of thread (no stacking, no stiff patches) whose colours blend
+   optically into gradients and skin tones.
+5. **Clean travel**: connectors longer than 1.4 mm are trimmed instead of sewn (`clean`), or
+   up to 2.5 mm are sewn (`fast`, ~half the trims, slight visible connectors).
+
+Options: `--photo-shape` rectangle / oval / circle / cutout (background removed),
+`--fabric-color #FFFFFF` (highlights left unstitched so the garment shows through: fewer stitches),
+`--photo-angle` (row direction), `--photo-detail` (extra running stitch on strong dark edges).
+`--mode auto` (default) detects whether a picture is a photo or flat artwork.
+
+**Tips for good results:** use a well-lit photo with the subject filling the frame. Faces need
+size: aim for at least ~40 mm face height. Photo stitch has many trims (shown in the report and
+sew-time estimate); a multi-needle machine with automatic trimmers is recommended.
+
+## Tajima / DST
+
+DST is the default output. Trims are written as the standard 3-jump trim code and each thread
+change as a colour stop; the design name is written to the DST label (`LA:`, 16 characters).
+**DST files carry no thread colours**, so every job also produces `<name>-worksheet.txt` listing
+which thread goes on which needle and the needle sequence per stop. Threads are assigned to
+needles in order of first use; photo thread counts are capped at your needle count.
 
 ## Fabric presets (`config.py`)
 
@@ -58,7 +97,8 @@ Check the font licence permits embroidery/commercial use before selling designs 
 
 ## Known limitations (prototype)
 
-- Photos are posterised into flat colour areas; this is not photo-stitch.
+- Photo stitch resolution is limited by thread (0.4 mm rows): small faces lose likeness. Go bigger.
+- Photo stitch can need 500–1,300 trims; check the sew-time estimate before quoting a price.
 - Lettering is digitised from font outlines. It is good at 10 mm+ cap height; below ~8 mm,
   professionally pre-digitised embroidery fonts give crisper results.
 - No interactive editing yet (stitch angles, order, per-shape overrides).

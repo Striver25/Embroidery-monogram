@@ -13,11 +13,21 @@ from flask import Flask, abort, jsonify, render_template, request, send_from_dir
 
 from ..config import FABRICS, FORMATS, HOOPS
 from ..lettering import FRAMES, LAYOUTS
+from ..photo import SHAPES
 from ..pipeline import DesignRequest, run
 from ..threads import DEFAULT_PALETTE
 
 JOB_RE = re.compile(r"^[0-9a-f]{32}$")
 ALLOWED_IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
+
+
+def _hex_or_none(value: str) -> str | None:
+    v = value.strip()
+    if not v:
+        return None
+    if not re.fullmatch(r"#?[0-9A-Fa-f]{6}", v):
+        raise ValueError("Fabric colour must be a hex colour like #FFFFFF.")
+    return v if v.startswith("#") else "#" + v
 
 
 def create_app(jobs_dir: str | Path | None = None) -> Flask:
@@ -29,7 +39,8 @@ def create_app(jobs_dir: str | Path | None = None) -> Flask:
     @app.get("/")
     def index():
         return render_template("index.html", fabrics=list(FABRICS), hoops=HOOPS, formats=FORMATS,
-                               layouts=LAYOUTS, frames=FRAMES, palette=DEFAULT_PALETTE)
+                               layouts=LAYOUTS, frames=FRAMES, palette=DEFAULT_PALETTE,
+                               photo_shapes=SHAPES)
 
     @app.post("/api/digitize")
     def digitize():
@@ -51,6 +62,10 @@ def create_app(jobs_dir: str | Path | None = None) -> Flask:
             formats = [x for x in f.getlist("formats") if x in FORMATS] or ["dst"]
             req = DesignRequest(
                 image=image,
+                image_mode=f.get("image_mode", "auto"),
+                photo_shape=f.get("photo_shape", "oval"),
+                photo_finish=f.get("photo_finish", "clean"),
+                fabric_color=_hex_or_none(f.get("fabric_color", "")),
                 image_width_mm=num("image_width_mm", 60),
                 max_colors=num("max_colors", 6, int),
                 remove_enclosed=f.get("remove_enclosed") == "on",
@@ -79,13 +94,14 @@ def create_app(jobs_dir: str | Path | None = None) -> Flask:
         base = f"/jobs/{job_id}/"
         return jsonify(id=job_id, report=report, preview=base + report["preview"],
                        density=base + report["density_map"], report_url=base + report["report_file"],
+                       worksheet_url=base + report["worksheet"],
                        files={k: base + v for k, v in report["files"].items()})
 
     @app.get("/jobs/<job_id>/<path:filename>")
     def job_file(job_id, filename):
         if not JOB_RE.match(job_id):
             abort(404)
-        return send_from_directory(jobs / job_id, filename, as_attachment=not filename.endswith(".png"))
+        return send_from_directory(jobs / job_id, filename, as_attachment=not filename.endswith((".png", ".txt")))
 
     return app
 
