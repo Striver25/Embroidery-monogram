@@ -1,0 +1,6 @@
+numpy>=1.26
+opencv-python-headless>=4.9
+pillow>=10.0
+shapely>=2.0
+pyembroidery>=1.5
+flask>=3.0

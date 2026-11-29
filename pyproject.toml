@@ -1,0 +1,19 @@
+[project]
+name = "monogram-digitizer"
+version = "0.1.0"
+description = "Convert pictures and monograms into machine embroidery files (DST, PES, JEF, EXP, VP3, XXX)."
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.26", "opencv-python-headless>=4.9", "pillow>=10.0", "shapely>=2.0", "pyembroidery>=1.5", "flask>=3.0"]
+
+[project.scripts]
+monogram-digitizer = "monogram_digitizer.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["monogram_digitizer*"]
+
+[tool.setuptools.package-data]
+monogram_digitizer = ["web/templates/*.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

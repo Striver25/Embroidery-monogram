@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Monogram Digitizer</title>
+<style>
+  :root { --bg:#f6f4f1; --card:#fff; --ink:#1d1f24; --muted:#6b6f78; --line:#e3e0da; --accent:#1f2a44; --warn:#9a5b00; --warnbg:#fff4e0; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:18px 24px; border-bottom:1px solid var(--line); background:var(--card); }
+  header h1 { margin:0; font-size:19px; letter-spacing:.2px; }
+  header p { margin:2px 0 0; color:var(--muted); font-size:13px; }
+  main { display:grid; grid-template-columns:minmax(300px,380px) 1fr; gap:20px; padding:20px 24px; max-width:1300px; margin:auto; }
+  @media (max-width: 820px) { main { grid-template-columns:1fr; padding:16px; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  fieldset { border:0; padding:0; margin:0 0 14px; }
+  legend { font-weight:600; font-size:13px; text-transform:uppercase; letter-spacing:.6px; color:var(--muted); margin-bottom:8px; }
+  label { display:block; font-size:13px; margin:8px 0 3px; }
+  input[type=text], input[type=number], select, input[type=file] { width:100%; padding:7px 9px; border:1px solid var(--line); border-radius:6px; font:inherit; background:#fff; }
+  .row { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .checks { display:flex; flex-wrap:wrap; gap:6px 14px; font-size:13px; }
+  .checks label { display:flex; gap:5px; align-items:center; margin:0; }
+  button { width:100%; padding:10px; border:0; border-radius:7px; background:var(--accent); color:#fff; font:600 15px system-ui; cursor:pointer; }
+  button:disabled { opacity:.6; cursor:wait; }
+  .hint { color:var(--muted); font-size:12px; margin-top:3px; }
+  #result .empty { color:var(--muted); text-align:center; padding:60px 10px; }
+  .previews { display:grid; grid-template-columns:2fr 1fr; gap:14px; }
+  @media (max-width: 820px) { .previews { grid-template-columns:1fr; } }
+  .previews figure { margin:0; }
+  .previews img { width:100%; border:1px solid var(--line); border-radius:8px; background:#e9e6e1; }
+  figcaption { font-size:12px; color:var(--muted); margin-top:4px; }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)); gap:10px; margin:14px 0; }
+  .stat { border:1px solid var(--line); border-radius:8px; padding:8px 10px; }
+  .stat b { display:block; font-size:18px; }
+  .stat span { font-size:12px; color:var(--muted); }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:6px 4px; border-bottom:1px solid var(--line); }
+  .sw { display:inline-block; width:14px; height:14px; border-radius:3px; border:1px solid #0002; vertical-align:-2px; margin-right:6px; }
+  .warn { background:var(--warnbg); color:var(--warn); border-radius:7px; padding:8px 10px; margin:10px 0; font-size:13px; }
+  .err { background:#fde8e8; color:#9b1c1c; border-radius:7px; padding:8px 10px; margin-bottom:10px; }
+  .downloads a { display:inline-block; margin:4px 6px 0 0; padding:6px 12px; border-radius:6px; border:1px solid var(--accent); color:var(--accent); text-decoration:none; font-weight:600; font-size:13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Monogram Digitizer</h1>
+  <p>Upload artwork and/or type initials, then download the stitch file for your embroidery machine.</p>
+</header>
+<main>
+  <form id="form" class="card">
+    <fieldset>
+      <legend>Artwork (optional)</legend>
+      <input type="file" name="image" accept="image/*">
+      <div class="hint">Logos, crests and line art work best. Photos are simplified to flat colours.</div>
+      <div class="row">
+        <div><label>Width (mm)</label><input type="number" name="image_width_mm" value="60" min="5" max="400" step="1"></div>
+        <div><label>Max colours</label><input type="number" name="max_colors" value="6" min="1" max="15"></div>
+      </div>
+      <div class="checks" style="margin-top:8px"><label><input type="checkbox" name="remove_enclosed"> Remove enclosed background areas</label></div>
+    </fieldset>
+    <fieldset>
+      <legend>Monogram (optional)</legend>
+      <label>Initials / text</label>
+      <input type="text" name="text" value="AJB" maxlength="40">
+      <div class="hint">For “three”, enter First, Middle, Last (e.g. AJB): sewn A&nbsp;<b>B</b>&nbsp;J.</div>
+      <div class="row">
+        <div><label>Layout</label><select name="layout">{% for l in layouts %}<option {% if l == 'three' %}selected{% endif %}>{{ l }}</option>{% endfor %}</select></div>
+        <div><label>Letter height (mm)</label><input type="number" name="letter_height_mm" value="25" min="3" max="200" step="0.5"></div>
+      </div>
+      <div class="row">
+        <div><label>Thread</label><select name="text_color">{% for t in palette %}<option value="{{ t.code }}" {% if t.code == 'T032' %}selected{% endif %}>{{ t.code }} {{ t.name }}</option>{% endfor %}</select></div>
+        <div><label>Frame</label><select name="frame">{% for fr in frames %}<option>{{ fr }}</option>{% endfor %}</select></div>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Production</legend>
+      <div class="row">
+        <div><label>Fabric</label><select name="fabric">{% for fb in fabrics %}<option>{{ fb }}</option>{% endfor %}</select></div>
+        <div><label>Hoop</label><select name="hoop">{% for h, s in hoops.items() %}<option value="{{ h }}" {% if h == '5x7' %}selected{% endif %}>{{ h }} ({{ s[0]|int }}×{{ s[1]|int }} mm)</option>{% endfor %}</select></div>
+      </div>
+      <div class="row">
+        <div><label>Needles on machine</label><input type="number" name="needles" value="1" min="1" max="20"></div>
+        <div><label>File name</label><input type="text" name="name" value="design" maxlength="60"></div>
+      </div>
+      <label>Formats</label>
+      <div class="checks">{% for f, desc in formats.items() %}<label title="{{ desc }}"><input type="checkbox" name="formats" value="{{ f }}" {% if f in ('dst','pes') %}checked{% endif %}> {{ f|upper }}</label>{% endfor %}</div>
+    </fieldset>
+    <button id="go" type="submit">Digitize</button>
+  </form>
+
+  <section id="result" class="card"><div class="empty">Your stitch preview will appear here.</div></section>
+</main>
+<script>
+const form = document.getElementById('form'), out = document.getElementById('result'), go = document.getElementById('go');
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+form.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  go.disabled = true; go.textContent = 'Digitizing…';
+  try {
+    const res = await fetch('/api/digitize', { method: 'POST', body: new FormData(form) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed');
+    render(data);
+  } catch (err) {
+    out.innerHTML = `<div class="err">${esc(err.message)}</div>`;
+  } finally { go.disabled = false; go.textContent = 'Digitize'; }
+});
+function render(d) {
+  const r = d.report;
+  const colors = r.colors.map(c => `<tr><td>${c.sequence}</td><td><span class="sw" style="background:${esc(c.hex)}"></span>${esc(c.code)} ${esc(c.name)}</td>
+    <td>${c.stitches.toLocaleString()}</td><td>${c.thread_m} m</td><td>${esc(Object.keys(c.stitch_types).join(', '))}</td></tr>`).join('');
+  const warns = r.warnings.map(w => `<div class="warn">${esc(w)}</div>`).join('');
+  const files = Object.entries(d.files).map(([f, u]) => `<a href="${u}">Download .${f.toUpperCase()}</a>`).join('');
+  out.innerHTML = `
+    <div class="previews">
+      <figure><img src="${d.preview}?t=${Date.now()}" alt="Stitch preview"><figcaption>Stitch simulation</figcaption></figure>
+      <figure><img src="${d.density}?t=${Date.now()}" alt="Density map"><figcaption>Density: green normal, red = stacked layers</figcaption></figure>
+    </div>
+    ${warns}
+    <div class="stats">
+      <div class="stat"><b>${r.size_mm[0]} × ${r.size_mm[1]}</b><span>size (mm)</span></div>
+      <div class="stat"><b>${r.stitch_count.toLocaleString()}</b><span>stitches</span></div>
+      <div class="stat"><b>~${r.estimated_minutes} min</b><span>sew time</span></div>
+      <div class="stat"><b>${r.color_changes}</b><span>colour changes</span></div>
+      <div class="stat"><b>${r.trims}</b><span>trims</span></div>
+    </div>
+    <table><thead><tr><th>#</th><th>Thread</th><th>Stitches</th><th>Length</th><th>Stitch types</th></tr></thead><tbody>${colors}</tbody></table>
+    <div class="downloads" style="margin-top:12px">${files}<a href="${d.report_url}">Report (JSON)</a></div>`;
+}
+</script>
+</body>
+</html>
